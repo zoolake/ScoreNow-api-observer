@@ -1,0 +1,171 @@
+import json
+import re
+from datetime import UTC
+from pathlib import Path
+from typing import TypedDict
+
+from scorenow_api_observer.event_view.storage import (
+    OBSERVATION_DIRECTORY,
+    find_event_observation_paths_for_event,
+    load_event_observation,
+    resolve_archive_path,
+)
+from scorenow_api_observer.reporting.event_timeline import (
+    TimelineRowKind,
+    analyze_event_timeline,
+    observed_event_sort_key,
+)
+from scorenow_api_observer.reporting.markdown import format_timeline_field_state
+from scorenow_api_observer.reporting.models import ObservedEvent
+from scorenow_api_observer.reporting.sources import resolve_observed_event
+from scorenow_api_observer.reporting.timeline_config import load_timeline_fields_config
+from scorenow_api_observer.sport_config import load_sport_codes_by_id
+
+_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+
+
+class InvalidTimelineIdError(ValueError):
+    """경기 또는 스냅샷 ID를 조회에 사용할 수 없습니다."""
+
+
+class SnapshotNotFoundError(FileNotFoundError):
+    """요청한 경기의 스냅샷이 존재하지 않습니다."""
+
+
+class FieldChangeView(TypedDict):
+    path: str
+    previous: str
+    current: str
+
+
+class TimelineRowView(TypedDict):
+    snapshot_id: str
+    captured_at: str
+    kind: TimelineRowKind
+    changes: list[FieldChangeView]
+    failures: list[str]
+
+
+class TimelineView(TypedDict):
+    event_id: str
+    rows: list[TimelineRowView]
+    read_failures: list[dict[str, str]]
+    comparison_error: str | None
+
+
+class SnapshotView(TypedDict):
+    event_id: str
+    snapshot_id: str
+    captured_at: str
+    event_json: str
+
+
+def _validated_id(value: str, label: str) -> str:
+    value = value.strip()
+    if _ID_PATTERN.fullmatch(value) is None:
+        raise InvalidTimelineIdError(f"올바른 {label} 하나를 입력해 주세요.")
+    return value
+
+
+def _read_observed_event(
+    path: Path, event_id: str, sport_codes_by_id: dict[str, str]
+) -> ObservedEvent:
+    observation = load_event_observation(
+        resolve_archive_path(path, OBSERVATION_DIRECTORY)
+    )
+    if observation.event_id != event_id:
+        raise ValueError("저장 기록의 경기 ID가 요청한 경기와 일치하지 않습니다.")
+    event = resolve_observed_event(
+        observation=observation,
+        sport_code_by_id=sport_codes_by_id,
+        restrict_to_archive=True,
+    )
+    if event.captured_at.utcoffset() is None:
+        raise ValueError("저장 기록의 수집 시각에 시간대가 없습니다.")
+    return event
+
+
+def load_timeline_view(event_id: str) -> TimelineView:
+    event_id = _validated_id(event_id, "경기 ID")
+    resolve_archive_path(OBSERVATION_DIRECTORY / event_id, OBSERVATION_DIRECTORY)
+    view = TimelineView(
+        event_id=event_id, rows=[], read_failures=[], comparison_error=None
+    )
+    paths = find_event_observation_paths_for_event(event_id)
+    if not paths:
+        return view
+
+    try:
+        sport_codes = load_sport_codes_by_id()
+    except (OSError, ValueError) as error:
+        sport_codes = {}
+        view["comparison_error"] = str(error)
+
+    snapshots: list[tuple[str, ObservedEvent]] = []
+    for path in paths:
+        try:
+            event = _read_observed_event(path, event_id, sport_codes)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            view["read_failures"].append(
+                {"snapshot_id": path.stem, "message": str(error)}
+            )
+        else:
+            snapshots.append((path.stem, event))
+    if not snapshots:
+        return view
+
+    snapshots.sort(key=lambda item: observed_event_sort_key(item[1]))
+    view["rows"] = [
+        TimelineRowView(
+            snapshot_id=snapshot_id,
+            captured_at=event.captured_at.astimezone(UTC).isoformat(),
+            kind="failed",
+            changes=[],
+            failures=[],
+        )
+        for snapshot_id, event in snapshots
+    ]
+    if view["comparison_error"] is not None:
+        return view
+
+    try:
+        config = load_timeline_fields_config()
+        analysis = analyze_event_timeline(
+            observed_events=[event for _, event in snapshots],
+            resolution_failures=[],
+            event_id=event_id,
+            paths_by_sport_code=config.paths_by_sport_code,
+        )
+    except (OSError, ValueError) as error:
+        view["comparison_error"] = str(error)
+        return view
+
+    for row, comparison in zip(view["rows"], analysis.rows, strict=True):
+        row["kind"] = comparison.kind
+        row["changes"] = [
+            FieldChangeView(
+                path=change.path,
+                previous=format_timeline_field_state(change.previous),
+                current=format_timeline_field_state(change.current),
+            )
+            for change in comparison.changes
+        ]
+        row["failures"] = [failure.error_message for failure in comparison.failures]
+    return view
+
+
+def load_snapshot_view(event_id: str, snapshot_id: str) -> SnapshotView:
+    event_id = _validated_id(event_id, "경기 ID")
+    snapshot_id = _validated_id(snapshot_id, "스냅샷 ID")
+    path = OBSERVATION_DIRECTORY / event_id / f"{snapshot_id}.json"
+    resolve_archive_path(path, OBSERVATION_DIRECTORY)
+    if not path.is_file():
+        raise SnapshotNotFoundError("이 경기의 스냅샷을 찾을 수 없습니다.")
+
+    event = _read_observed_event(path, event_id, {})
+    return SnapshotView(
+        event_id=event_id,
+        snapshot_id=snapshot_id,
+        captured_at=event.captured_at.astimezone(UTC).isoformat(),
+        event_json=json.dumps(event.event_data, ensure_ascii=False, indent=2),
+    )

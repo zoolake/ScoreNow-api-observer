@@ -3,11 +3,15 @@
 sports:
   football:
     - $.time_status
-    - $.timer
+    - $.ss
+    - $.timer.md
+    - $.timer.tt
+    - $.timer.ta
     - $.scores
     - $.extra
 
   baseball:
     - $.time_status
+    - $.ss
     - $.scores
     - $.extra

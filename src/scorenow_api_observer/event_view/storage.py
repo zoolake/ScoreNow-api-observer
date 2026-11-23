@@ -110,17 +110,29 @@ def load_json_file(file_path: Path) -> Any:
     return json.loads(file_text)
 
 
-def load_capture_metadata(metadata_path: Path) -> CaptureMetadata:
+def resolve_archive_path(path: Path, directory: Path) -> Path:
+    """Event View 저장 경로가 지정된 디렉터리 안에 있는지 확인합니다."""
+
+    resolved = path.resolve()
+    if not resolved.is_relative_to(directory.resolve()):
+        raise ValueError("참조 파일이 Event View 저장 디렉터리 밖에 있습니다.")
+    return resolved
+
+
+def load_capture_metadata(
+    metadata_path: Path, *, raw_directory: Path | None = None
+) -> CaptureMetadata:
     """저장된 메타데이터 JSON 파일을 읽습니다."""
 
-    metadata_text = metadata_path.read_text(encoding="utf-8")
-    metadata_json = json.loads(metadata_text)
-
-    if "schema_version" not in metadata_json:
+    metadata_json = load_json_file(metadata_path)
+    if isinstance(metadata_json, dict) and "schema_version" not in metadata_json:
         requested_event_ids: list[str] = metadata_json["event_ids"]
 
         raw_file_path = metadata_json["raw_file_path"]
-        raw_file = load_json_file(Path(raw_file_path))
+        raw_path = Path(raw_file_path)
+        if raw_directory is not None:
+            raw_path = resolve_archive_path(raw_path, raw_directory)
+        raw_file = load_json_file(raw_path)
 
         event_view_response_analysis = analyze_event_view_response(
             requested_event_ids=requested_event_ids, response_json=raw_file

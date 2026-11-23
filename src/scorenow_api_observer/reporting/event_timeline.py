@@ -140,7 +140,7 @@ def analyze_event_timeline(
         raise ValueError(f"종목 {sport_code!r}의 타임라인 필드 설정이 비어 있습니다.")
 
     path_keys_by_path = {path: validate_field_path(path) for path in configured_paths}
-    selected_events.sort(key=_observed_event_sort_key)
+    selected_events.sort(key=observed_event_sort_key)
 
     rows: list[EventTimelineRow] = []
     previous_snapshot: dict[str, TimelineFieldState] | None = None
@@ -318,7 +318,7 @@ def _missing_state(path: str) -> TimelineFieldState:
     return TimelineFieldState(path=path, kind="missing")
 
 
-def _observed_event_sort_key(observed_event: ObservedEvent) -> tuple[object, ...]:
+def observed_event_sort_key(observed_event: ObservedEvent) -> tuple[datetime, str, int]:
     return (
         observed_event.captured_at,
         str(observed_event.raw_file_path),

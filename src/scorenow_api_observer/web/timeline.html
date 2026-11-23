@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event View 타임라인 · ScoreNow Observer</title>
+  <link rel="stylesheet" href="/timeline.css">
+  <script defer src="/timeline.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand">ScoreNow <span>Observer</span></div>
+  </header>
+  <main>
+    <h1>Event View 타임라인</h1>
+    <form id="event-form" class="search">
+      <label for="event-id">BETS 경기 ID</label>
+      <div class="search-controls">
+        <input id="event-id" name="event_id" placeholder="예: 13284374" autocomplete="off">
+        <button type="submit" class="primary">조회</button>
+      </div>
+    </form>
+    <p id="search-status" class="search-status" role="status"></p>
+    <div id="search-warnings" class="search-warnings" hidden></div>
+    <div id="results" class="workspace" hidden>
+      <section class="panel" aria-labelledby="snapshots-heading">
+        <div class="panel-header">
+          <h2 id="snapshots-heading">스냅샷</h2>
+          <span id="snapshot-count" class="muted"></span>
+        </div>
+        <ul id="snapshot-list" class="snapshot-list"></ul>
+      </section>
+      <section class="panel detail" aria-labelledby="detail-heading">
+        <div class="panel-header">
+          <h2 id="detail-heading">스냅샷 상세</h2>
+          <div class="step-buttons">
+            <button id="previous" type="button" disabled>이전</button>
+            <button id="next" type="button" disabled>다음</button>
+          </div>
+        </div>
+        <div id="snapshot-detail" class="detail-content">
+          <p id="detail-status" class="detail-status" role="status"></p>
+          <div id="detail-body"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

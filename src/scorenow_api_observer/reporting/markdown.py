@@ -68,7 +68,7 @@ def _create_markdown_environment() -> Environment:
     )
     environment.filters["markdown_table_cell"] = _escape_markdown_table_cell
     environment.filters["field_value"] = _format_field_value
-    environment.filters["timeline_field_state"] = _format_timeline_field_state
+    environment.filters["timeline_field_state"] = format_timeline_field_state
     environment.filters["inspect_field_command"] = _build_inspect_field_command
     return environment
 
@@ -81,7 +81,7 @@ def _format_field_value(present: bool, value: JsonScalar) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _format_timeline_field_state(state: TimelineFieldState) -> str:
+def format_timeline_field_state(state: TimelineFieldState) -> str:
     """타임라인 상태의 누락·객체·단일 값을 서로 구분하여 표시합니다."""
 
     if state.kind == "missing":

@@ -3,9 +3,12 @@ from pathlib import Path
 from scorenow_api_observer.event_view.models import CaptureMetadata, EventObservation
 from scorenow_api_observer.event_view.observation import extract_observed_event
 from scorenow_api_observer.event_view.storage import (
+    METADATA_DIRECTORY,
+    RAW_DATA_DIRECTORY,
     load_capture_metadata,
     load_event_observation,
     load_json_file,
+    resolve_archive_path,
 )
 from scorenow_api_observer.reporting.models import (
     CaptureMetadataLoadFailure,
@@ -21,13 +24,22 @@ def resolve_observed_event(
     *,
     observation: EventObservation,
     sport_code_by_id: dict[str, str],
+    restrict_to_archive: bool = False,
 ) -> ObservedEvent:
     """EventObservation의 참조를 해석하여 보고서 분석용 이벤트를 만듭니다."""
 
+    metadata_path = Path(observation.capture_metadata_file_path)
+    if restrict_to_archive:
+        metadata_path = resolve_archive_path(metadata_path, METADATA_DIRECTORY)
     capture_metadata = load_capture_metadata(
-        Path(observation.capture_metadata_file_path)
+        metadata_path, raw_directory=RAW_DATA_DIRECTORY if restrict_to_archive else None
     )
-    response_json = load_json_file(Path(capture_metadata.raw_file_path))
+    raw_path = Path(capture_metadata.raw_file_path)
+    response_json = load_json_file(
+        resolve_archive_path(raw_path, RAW_DATA_DIRECTORY)
+        if restrict_to_archive
+        else raw_path
+    )
     event_data = extract_observed_event(
         observation=observation,
         response_json=response_json,
@@ -40,7 +52,7 @@ def resolve_observed_event(
     return ObservedEvent(
         event_id=observation.event_id,
         captured_at=capture_metadata.captured_at,
-        raw_file_path=Path(capture_metadata.raw_file_path),
+        raw_file_path=raw_path,
         result_index=observation.result_index,
         sport_code=sport_code,
         event_data=event_data,

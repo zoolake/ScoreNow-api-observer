@@ -5,6 +5,7 @@ import pytest
 
 from scorenow_api_observer.reporting.event_timeline import analyze_event_timeline
 from scorenow_api_observer.reporting.models import ObservedEvent
+from scorenow_api_observer.reporting.timeline_config import load_timeline_fields_config
 
 
 def _observed_event(
@@ -23,6 +24,49 @@ def _observed_event(
         sport_code=sport_code,
         event_data=event_data,
     )
+
+
+def test_default_timeline_tracks_scores_and_ignores_clock_ticks() -> None:
+    config = load_timeline_fields_config()
+    initial_timer = {"md": 0, "tt": "1", "ta": 0, "tm": 5, "ts": 0}
+    later_timer = {**initial_timer, "tm": 6, "ts": 1}
+    football = analyze_event_timeline(
+        observed_events=[
+            _observed_event(
+                minute=minute,
+                sport_code="football",
+                event_data={"ss": score, "timer": timer},
+            )
+            for minute, (score, timer) in enumerate(
+                [
+                    ("0-0", initial_timer),
+                    ("0-0", later_timer),
+                    ("1-0", {**later_timer, "md": 1, "tt": "0", "ta": 2}),
+                ]
+            )
+        ],
+        resolution_failures=[],
+        event_id="123",
+        paths_by_sport_code=config.paths_by_sport_code,
+    )
+    assert [row.kind for row in football.rows] == ["initial", "unchanged", "changed"]
+    assert [change.path for change in football.rows[2].changes] == [
+        "$.ss",
+        "$.timer.md",
+        "$.timer.tt",
+        "$.timer.ta",
+    ]
+
+    baseball = analyze_event_timeline(
+        observed_events=[
+            _observed_event(minute=0, event_data={"ss": "0-0"}),
+            _observed_event(minute=1, event_data={"ss": "0-1"}),
+        ],
+        resolution_failures=[],
+        event_id="123",
+        paths_by_sport_code=config.paths_by_sport_code,
+    )
+    assert [change.path for change in baseball.rows[1].changes] == ["$.ss"]
 
 
 def test_analyze_event_timeline_expands_objects_and_keeps_every_observation() -> None:

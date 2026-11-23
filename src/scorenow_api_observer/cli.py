@@ -140,6 +140,11 @@ from scorenow_api_observer.reporting.tracked_field_config import (
 )
 from scorenow_api_observer.settings import Settings
 from scorenow_api_observer.sport_config import load_sport_codes_by_id
+from scorenow_api_observer.timeline_server import (
+    DEFAULT_TIMELINE_PORT,
+    TIMELINE_HOST,
+    create_timeline_server,
+)
 from scorenow_api_observer.upcoming.auto_discovery import (
     AutoWatchDiscoveryPlan,
     build_auto_watch_discovery_plan,
@@ -1589,6 +1594,27 @@ def inspect_timeline(
             "자세한 내용은 보고서를 확인하세요.",
             err=True,
         )
+
+
+@app.command("serve-timeline")
+def serve_timeline(
+    port: int = typer.Option(
+        DEFAULT_TIMELINE_PORT, "--port", min=1, max=65535, help="웹 뷰어 포트"
+    ),
+) -> None:
+    """저장된 경기 타임라인을 읽기 전용 웹 뷰어로 엽니다."""
+
+    try:
+        with create_timeline_server(port) as server:
+            typer.echo(
+                f"ℹ️ 타임라인 웹 뷰어를 열었습니다. http://{TIMELINE_HOST}:{port}"
+            )
+            server.serve_forever()
+    except KeyboardInterrupt:
+        typer.echo("⛔ 타임라인 웹 뷰어를 종료했습니다.")
+    except (OSError, TemplateError) as error:
+        typer.echo(f"❌ 타임라인 웹 뷰어를 실행하지 못했습니다. {error}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 def _print_auto_watch_start_summary(

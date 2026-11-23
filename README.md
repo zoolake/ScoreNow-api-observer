@@ -773,6 +773,8 @@ uv run observer inspect-timeline --event-id BETS_EVENT_ID
 타임라인에 표시할 필드는
 [`config/event_view_timeline_fields.yaml`](config/event_view_timeline_fields.yaml)에
 종목별로 등록합니다. 필드의 표시 순서도 설정 순서를 따릅니다.
+축구와 야구는 기본적으로 총점 `$.ss`를 비교합니다. 축구 타이머는 `md`, `tt`, `ta`를
+비교하며 분·초인 `tm`, `ts`는 원문이나 `inspect-field`로 확인할 수 있습니다.
 
 - 이벤트 ID에 해당하는 저장 Observation에서 종목을 자동으로 추론합니다. 일부
   Observation의 종목을 분류할 수 없어도, 분류된 나머지 표본이 한 종목으로 일치하면
@@ -789,6 +791,38 @@ uv run observer inspect-timeline --event-id BETS_EVENT_ID
   저장합니다.
 - 잘못된 이벤트 ID나 설정은 종료 코드 `2`, 분석 대상 없음·종목 추론 실패·보고서
   생성 실패는 종료 코드 `1`로 끝납니다.
+
+### `observer serve-timeline`
+
+저장된 Event View의 경기별 타임라인을 브라우저에서 엽니다. 경기 ID로 조회한 뒤
+스냅샷을 선택하면 필드별 이전·이후 값과 해당 경기의 전체 JSON을 볼 수 있습니다.
+변경 비교는 `inspect-timeline`과 같은 설정을 사용합니다. KST 수집 시각은 UTC
+기록을 표시할 때 변환한 값입니다.
+
+프로젝트 디렉터리에서 아래 명령을 실행하고 브라우저에서
+`http://127.0.0.1:8765`를 엽니다. `--port`로 기본 포트인 `8765`를 바꿀 수
+있습니다.
+
+```bash
+uv run observer serve-timeline
+```
+
+뷰어는 실행한 시스템에 저장된 Event View 자료를 읽습니다. BETS API 호출과 토큰
+설정은 필요 없습니다. Oracle VM의 수집 기록을 보려면 VM에서 뷰어를 별도로
+실행합니다.
+
+```bash
+sudo -u scorenow -H sh -c 'cd /opt/scorenow-api-observer && exec .venv/bin/observer serve-timeline'
+```
+
+VM에서 SSH 포트 포워딩이 허용돼 있으면, 자신의 컴퓨터에서 평소 사용하는 SSH
+접속 대상(`VM_SSH_TARGET`)을 넣어 아래 터널을 엽니다. 브라우저는 자신의 컴퓨터에서
+`http://127.0.0.1:8765`로 접속합니다. VM에서 `--port`를 바꿨다면 터널 명령의
+마지막 포트도 맞춥니다.
+
+```bash
+ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 VM_SSH_TARGET
+```
 
 ## 다중 이벤트 처리 원칙
 
