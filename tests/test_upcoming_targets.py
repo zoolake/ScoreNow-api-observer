@@ -28,7 +28,7 @@ def _sport_config(tmp_path: Path) -> Path:
 def test_load_upcoming_targets_reads_default_config() -> None:
     targets = load_upcoming_targets()
 
-    assert len(targets) == 43
+    assert len(targets) == 45
     assert targets[0] == UpcomingTarget(
         sport_id="1",
         sport_code="football",

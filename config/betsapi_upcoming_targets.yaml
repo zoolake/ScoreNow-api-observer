@@ -4,6 +4,9 @@ targets:
       - league_id: "1040"
         label: uefa-champions-league
         auto_watch_enabled: true
+      - league_id: "1067"
+        label: uefa-europa-league
+        auto_watch_enabled: true
       - league_id: "94"
         label: england-premier-league
         auto_watch_enabled: true
@@ -48,6 +51,9 @@ targets:
         auto_watch_enabled: false
       - league_id: "445"
         label: copa-sudamericana
+        auto_watch_enabled: true
+      - league_id: "38252"
+        label: afc-champions-league-elite
         auto_watch_enabled: true
       - league_id: "38266"
         label: afc-champions-league-two
