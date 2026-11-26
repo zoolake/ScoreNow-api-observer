@@ -41,7 +41,7 @@ def test_load_upcoming_targets_reads_default_config() -> None:
         sport_code="baseball",
         league_id="41719",
         league_label="apbc",
-        auto_watch_enabled=True,
+        auto_watch_enabled=False,
     )
 
 

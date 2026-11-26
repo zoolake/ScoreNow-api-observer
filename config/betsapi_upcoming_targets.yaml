@@ -129,7 +129,7 @@ targets:
         auto_watch_enabled: false
       - league_id: "1256"
         label: cuba-serie-nacional
-        auto_watch_enabled: true
+        auto_watch_enabled: false
       - league_id: "22713"
         label: nicaragua-cnbs
         auto_watch_enabled: false
@@ -138,4 +138,4 @@ targets:
         auto_watch_enabled: false
       - league_id: "41719"
         label: apbc
-        auto_watch_enabled: true
+        auto_watch_enabled: false
