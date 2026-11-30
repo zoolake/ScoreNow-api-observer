@@ -42,3 +42,6 @@ data/metrics/*
 !data/metrics/.gitkeep
 
 .DS_Store
+
+.agents/
+skills-lock.json
