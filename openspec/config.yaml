@@ -1,31 +1,13 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
 context: |
-  모든 아티팩트는 한국어로 작성해야 한다.
+  모든 산출물은 한국어로 작성한다.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  tasks:
+    - 기능 구현 작업은 독립적으로 검증 가능한 Vertical Slice 단위로 분해한다.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - 기능을 추가하거나 동작을 변경하는 경우, 구현 전에 Matt Pocock의 tdd Skill을 호출하고 해당 지침에 따라 개발한다.
