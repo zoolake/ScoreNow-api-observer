@@ -44,10 +44,10 @@ def archive(tmp_path, monkeypatch):
 
 
 def _capture(
-    minute: int, event: dict, *, batch: bool = False
+    minute: int, event: dict, *, batch: bool = False, event_id: str = "13360209"
 ) -> tuple[Path, Path, Path]:
     captured_at = START + timedelta(minutes=minute)
-    target = {"id": "13360209", "sport_id": "16", **event}
+    target = {"id": event_id, "sport_id": "16", **event}
     results = [{"id": "other"}, target] if batch else [target]
     response = json.dumps({"results": results}).encode()
     raw_path = save_raw_response(response, captured_at)
@@ -70,7 +70,7 @@ def _capture(
     )
     observation_path = save_event_observation(
         EventObservation(
-            event_id="13360209",
+            event_id=event_id,
             capture_metadata_file_path=str(metadata_path),
             result_index=int(batch),
         )
@@ -233,3 +233,193 @@ def test_http_rejects_invalid_input_unknown_routes_and_nonlocal_host(archive):
     assert _get_json("/data/raw/event-view/file.json")[0] == 404
     assert _get_json("/api/events/1/timeline", method="POST")[0] == 501
     assert _get_json("/api/events/1/timeline", host="other.example:8765")[0] == 400
+
+
+def test_event_list_uses_kst_game_dates_and_defaults_to_latest(archive, monkeypatch):
+    monkeypatch.delenv("BETS_API_TOKEN", raising=False)
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: pytest.fail("유료 API 호출"))
+    game = {
+        "league": {"id": "42", "name": "테스트 리그"},
+        "home": {"name": "홈팀"},
+        "away": {"name": "원정팀"},
+    }
+    midnight = int(datetime(2026, 12, 1, 15, tzinfo=UTC).timestamp())
+    _capture(0, {**game, "time": midnight + 60}, event_id="3")
+    _capture(1, {**game, "time": str(midnight - 60)}, event_id="1")
+    _capture(2, {**game, "time": midnight}, event_id="2")
+
+    status, body = _get_json("/api/events")
+    assert status == 200
+    listing = json.loads(body)
+    assert listing["date"] == "2026-12-02"
+    assert [game["event_id"] for game in listing["events"]] == ["2", "3"]
+    assert listing["events"][0] == {
+        "event_id": "2",
+        "scheduled_at": "2026-12-02T00:00:00+09:00",
+        "sport_name": "야구",
+        "league_id": "42",
+        "league_name": "테스트 리그",
+        "home_name": "홈팀",
+        "away_name": "원정팀",
+    }
+
+    status, body = _get_json("/api/events?date=2026-12-01")
+    assert status == 200
+    assert [game["event_id"] for game in json.loads(body)["events"]] == ["1"]
+
+
+def test_event_list_displays_korean_sport_names(archive):
+    noon = int(datetime(2026, 12, 1, 3, tzinfo=UTC).timestamp())
+    _capture(0, {"time": noon, "sport_id": "16"}, event_id="1")
+    _capture(1, {"time": noon, "sport_id": "1"}, event_id="2")
+    _capture(2, {"time": noon, "sport_id": "1"}, event_id="3")
+    _capture(3, {"time": noon, "sport_id": "unknown"}, event_id="4")
+    _capture(4, {"sport_id": "18"}, event_id="3")
+    _capture(5, {"time": noon, "sport_id": None}, event_id="5")
+
+    status, body = _get_json("/api/events?date=2026-12-01")
+
+    assert status == 200
+    games = json.loads(body)["events"]
+    assert {game["event_id"]: game["sport_name"] for game in games} == {
+        "1": "야구",
+        "2": "축구",
+        "3": "농구",
+        "4": "종목 미상",
+        "5": "종목 미상",
+    }
+
+
+@pytest.mark.parametrize(
+    "date", ["", "20261201", "2026-12-32", "2026-12-01&date=2026-12-02"]
+)
+def test_event_list_rejects_invalid_date(archive, date):
+    assert _get_json(f"/api/events?date={date}")[0] == 400
+
+
+def test_event_list_rejects_nonlocal_host(archive):
+    assert _get_json("/api/events", host="other.example:8765")[0] == 400
+
+
+def test_event_list_keeps_latest_valid_schedule_and_latest_readable_names(archive):
+    midnight = int(datetime(2026, 12, 1, 15, tzinfo=UTC).timestamp())
+    _capture(0, {"time": midnight - 600})
+    _capture(1, {"time": midnight + 600})
+    _capture(2, {"time": midnight + 600})
+    observation, _, _ = _capture(3, {"time": True, "home": {"name": "정정 홈팀"}})
+    observation.rename(observation.with_name("earlier_filename.json"))
+
+    status, body = _get_json("/api/events?date=2026-12-01")
+    assert status == 200
+    assert json.loads(body)["events"] == []
+
+    status, body = _get_json("/api/events?date=2026-12-02")
+    assert status == 200
+    (game,) = json.loads(body)["events"]
+    assert game["event_id"] == "13360209"
+    assert game["scheduled_at"] == "2026-12-02T00:10:00+09:00"
+    assert game["home_name"] == "정정 홈팀"
+
+
+def test_event_list_reports_partial_reads_and_keeps_readable_games(archive):
+    noon = int(datetime(2026, 12, 1, 3, tzinfo=UTC).timestamp())
+    _, metadata_path, _ = _capture(
+        0,
+        {
+            "time": noon,
+            "sport_id": "unknown",
+            "league": {"id": "42"},
+            "home": {"name": "홈팀"},
+            "away": {"name": " "},
+        },
+        batch=True,
+    )
+    legacy = json.loads(metadata_path.read_text())
+    legacy.pop("schema_version")
+    legacy["event_ids"] = legacy["requested_event_ids"]
+    metadata_path.write_text(json.dumps(legacy))
+    no_date, _, _ = _capture(1, {"time": "잘못된 시각"}, event_id="2")
+    _, _, missing_raw = _capture(2, {"time": noon}, event_id="3")
+    missing_raw.unlink()
+
+    status, body = _get_json("/api/events?date=2026-12-01")
+    assert status == 200
+    listing = json.loads(body)
+    (game,) = listing["events"]
+    assert game["event_id"] == "13360209"
+    assert game["league_name"] == "리그 미상"
+    assert game["home_name"] == "홈팀"
+    assert game["away_name"] == "팀명 미상"
+    assert listing["partial"] is True
+
+    status, body = _get_json("/api/events/2/timeline")
+    assert status == 200
+    assert json.loads(body)["rows"][0]["snapshot_id"] == no_date.stem
+    status, body = _get_json("/api/events/13360209/timeline")
+    assert status == 200
+    assert json.loads(body)["rows"][0]["kind"] == "failed"
+
+
+def test_event_list_distinguishes_empty_results_from_partial_reads(archive):
+    _capture(0, {})
+    status, body = _get_json("/api/events")
+    assert status == 200
+    assert json.loads(body) == {
+        "date": None,
+        "events": [],
+        "partial": False,
+        "leagues": [],
+    }
+    status, body = _get_json("/api/events?date=2026-12-01")
+    assert status == 200
+    assert json.loads(body) == {
+        "date": "2026-12-01",
+        "events": [],
+        "partial": False,
+        "leagues": [],
+    }
+
+
+def test_event_list_offers_leagues_by_id_for_the_selected_date(archive):
+    noon = int(datetime(2026, 12, 1, 3, tzinfo=UTC).timestamp())
+    _capture(0, {"time": noon, "league": {"id": "42"}}, event_id="1")
+    _capture(1, {"time": noon, "league": {"id": 42, "name": "컵 대회"}}, event_id="2")
+    _capture(2, {"time": noon, "league": {"id": "56", "name": "컵 대회"}}, event_id="3")
+    _capture(3, {"time": noon}, event_id="4")
+    _capture(
+        4,
+        {"time": noon + 86400, "league": {"id": "99", "name": "챔피언십"}},
+        event_id="5",
+    )
+
+    status, body = _get_json("/api/events?date=2026-12-01")
+    assert status == 200
+    listing = json.loads(body)
+    assert [game["league_id"] for game in listing["events"]] == ["42", "42", "56", None]
+    assert listing["leagues"] == [
+        {"id": "42", "name": "컵 대회"},
+        {"id": "56", "name": "컵 대회"},
+    ]
+    status, body = _get_json("/api/events?date=2026-12-02")
+    assert status == 200
+    assert json.loads(body)["leagues"] == [{"id": "99", "name": "챔피언십"}]
+
+
+def test_listed_game_can_open_its_timeline_across_kst_midnight(archive):
+    start = int(datetime(2026, 10, 27, 14, 50, tzinfo=UTC).timestamp())
+    first, _, _ = _capture(209, {"time": start, "time_status": "1"})
+    last, _, _ = _capture(211, {"time": start, "time_status": "3"})
+    status, body = _get_json("/api/events?date=2026-10-27")
+    assert status == 200
+    (game,) = json.loads(body)["events"]
+
+    path = f"/api/events/{game['event_id']}"
+    status, body = _get_json(f"{path}/timeline")
+    assert status == 200
+    assert [row["snapshot_id"] for row in json.loads(body)["rows"]] == [
+        first.stem,
+        last.stem,
+    ]
+    status, body = _get_json(f"{path}/snapshots/{last.stem}")
+    assert status == 200
+    assert json.loads(json.loads(body)["event_json"])["time_status"] == "3"

@@ -1,15 +1,17 @@
 import json
+from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import cast
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
 from scorenow_api_observer.timeline_viewer import (
     InvalidTimelineIdError,
     SnapshotNotFoundError,
+    load_event_list,
     load_snapshot_view,
     load_timeline_view,
 )
@@ -33,20 +35,36 @@ class TimelineRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
         except ValueError:
             self._send_json(
                 HTTPStatus.BAD_REQUEST, {"error": "요청 주소가 올바르지 않습니다."}
             )
             return
-        asset = server.assets.get(path)
+        asset = server.assets.get(url.path)
         if asset is not None:
             self._send(HTTPStatus.OK, *asset)
             return
 
-        parts = path.split("/")
+        parts = url.path.split("/")
         try:
-            if (
+            if url.path == "/api/events":
+                dates = parse_qs(url.query, keep_blank_values=True).get("date")
+                requested_date = None
+                if dates is not None:
+                    try:
+                        (date_value,) = dates
+                        requested_date = date.fromisoformat(date_value)
+                        if requested_date.isoformat() != date_value:
+                            raise ValueError
+                    except ValueError:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "날짜를 YYYY-MM-DD 형식으로 입력해 주세요."},
+                        )
+                        return
+                payload = load_event_list(requested_date)
+            elif (
                 len(parts) == 5
                 and parts[1:3] == ["api", "events"]
                 and parts[4] == "timeline"

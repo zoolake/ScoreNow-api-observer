@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -120,11 +121,14 @@ def resolve_archive_path(path: Path, directory: Path) -> Path:
 
 
 def load_capture_metadata(
-    metadata_path: Path, *, raw_directory: Path | None = None
+    metadata_path: Path,
+    *,
+    raw_directory: Path | None = None,
+    read_json: Callable[[Path], Any] = load_json_file,
 ) -> CaptureMetadata:
     """저장된 메타데이터 JSON 파일을 읽습니다."""
 
-    metadata_json = load_json_file(metadata_path)
+    metadata_json = read_json(metadata_path)
     if isinstance(metadata_json, dict) and "schema_version" not in metadata_json:
         requested_event_ids: list[str] = metadata_json["event_ids"]
 
@@ -132,7 +136,7 @@ def load_capture_metadata(
         raw_path = Path(raw_file_path)
         if raw_directory is not None:
             raw_path = resolve_archive_path(raw_path, raw_directory)
-        raw_file = load_json_file(raw_path)
+        raw_file = read_json(raw_path)
 
         event_view_response_analysis = analyze_event_view_response(
             requested_event_ids=requested_event_ids, response_json=raw_file

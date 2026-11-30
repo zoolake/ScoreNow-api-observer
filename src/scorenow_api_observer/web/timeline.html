@@ -20,6 +20,36 @@
         <button type="submit" class="primary">조회</button>
       </div>
     </form>
+    <section id="event-browser" class="panel event-browser" aria-labelledby="events-heading">
+      <div class="panel-header">
+        <h2 id="events-heading">경기 목록</h2>
+        <div class="event-filters">
+          <label for="event-date">경기일 (KST)</label>
+          <input id="event-date" type="date">
+          <label for="event-league">리그</label>
+          <select id="event-league" disabled>
+            <option value="">전체 리그</option>
+          </select>
+        </div>
+      </div>
+      <p id="event-list-status" class="search-status" role="status"></p>
+      <p id="event-list-warning" class="search-warnings" role="status" hidden>
+        일부 저장본을 읽지 못했습니다. 확인 가능한 경기만 표시합니다.
+      </p>
+      <table id="event-table" class="event-table" hidden>
+        <thead>
+          <tr>
+            <th scope="col">시작 예정 (KST)</th>
+            <th scope="col">종목</th>
+            <th scope="col">리그</th>
+            <th scope="col">홈팀</th>
+            <th scope="col">원정팀</th>
+          </tr>
+        </thead>
+        <tbody id="event-list"></tbody>
+      </table>
+    </section>
+    <button id="back-to-events" class="back-to-events" type="button" hidden>경기 목록으로</button>
     <p id="search-status" class="search-status" role="status"></p>
     <div id="search-warnings" class="search-warnings" hidden></div>
     <div id="results" class="workspace" hidden>

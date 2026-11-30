@@ -2,6 +2,14 @@
 
 const form = document.querySelector("#event-form");
 const input = document.querySelector("#event-id");
+const eventBrowser = document.querySelector("#event-browser");
+const backToEvents = document.querySelector("#back-to-events");
+const eventDate = document.querySelector("#event-date");
+const eventLeague = document.querySelector("#event-league");
+const eventListStatus = document.querySelector("#event-list-status");
+const eventListWarning = document.querySelector("#event-list-warning");
+const eventTable = document.querySelector("#event-table");
+const eventList = document.querySelector("#event-list");
 const searchStatus = document.querySelector("#search-status");
 const warnings = document.querySelector("#search-warnings");
 const results = document.querySelector("#results");
@@ -22,7 +30,16 @@ const koreaTime = new Intl.DateTimeFormat("ko-KR", {
   second: "2-digit",
   hourCycle: "h23",
 });
+const koreaClock = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 
+let eventListRequest;
+let eventListing;
+let lastGameButton;
 let timelineRequest;
 let snapshotRequest;
 let eventPath;
@@ -48,6 +65,71 @@ async function getJSON(path, signal) {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || "조회에 실패했습니다.");
   return body;
+}
+
+function showLeagueOptions(leagues) {
+  const selectedLeague = eventLeague.value;
+  const nameCounts = new Map();
+  for (const { name } of leagues) {
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  eventLeague.replaceChildren(new Option("전체 리그", ""));
+  for (const { id, name } of leagues) {
+    const label = nameCounts.get(name) > 1 ? `${name} (${id})` : name;
+    eventLeague.add(new Option(label, id));
+  }
+  eventLeague.value = leagues.some(({ id }) => id === selectedLeague) ? selectedLeague : "";
+  eventLeague.disabled = leagues.length === 0;
+}
+
+function showEventList() {
+  const leagueId = eventLeague.value;
+  const { events, partial } = eventListing;
+  const games = leagueId ? events.filter((game) => game.league_id === leagueId) : events;
+  eventList.replaceChildren();
+  for (const game of games) {
+    const row = eventList.insertRow();
+    const time = element("time", koreaClock.format(new Date(game.scheduled_at)));
+    time.dateTime = game.scheduled_at;
+    row.insertCell().append(time);
+    row.insertCell().textContent = game.sport_name;
+    row.insertCell().textContent = game.league_name;
+    const button = element("button", game.home_name, "event-link");
+    button.type = "button";
+    button.setAttribute("aria-label", `${game.home_name} 대 ${game.away_name} 타임라인 보기`);
+    row.insertCell().append(button);
+    row.insertCell().textContent = game.away_name;
+    row.addEventListener("click", () => openTimeline(game.event_id, button));
+  }
+  eventTable.hidden = games.length === 0;
+  eventListStatus.hidden = games.length > 0;
+  eventListStatus.textContent = eventDate.value
+    ? "선택한 날짜에 저장된 경기가 없습니다."
+    : "시작 예정일을 확인할 수 있는 경기가 없습니다.";
+  eventListWarning.hidden = !partial;
+  if (partial && !games.length) eventListStatus.textContent = "확인 가능한 경기가 없습니다.";
+}
+
+async function loadEventList() {
+  eventListRequest?.abort();
+  const request = new AbortController();
+  eventListRequest = request;
+  const query = eventDate.value ? `?date=${encodeURIComponent(eventDate.value)}` : "";
+  eventLeague.disabled = true;
+  eventTable.hidden = true;
+  eventListWarning.hidden = true;
+  eventListStatus.hidden = false;
+  eventListStatus.textContent = "경기 목록을 불러오는 중입니다.";
+  try {
+    const listing = await getJSON(`/api/events${query}`, request.signal);
+    if (request.signal.aborted) return;
+    eventListing = listing;
+    eventDate.value = listing.date ?? "";
+    showLeagueOptions(listing.leagues);
+    showEventList();
+  } catch (error) {
+    if (!request.signal.aborted) eventListStatus.textContent = error.message;
+  }
 }
 
 function statusLabel(row) {
@@ -183,8 +265,7 @@ async function selectSnapshot(index) {
   }
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
+function clearTimeline() {
   timelineRequest?.abort();
   snapshotRequest?.abort();
   results.hidden = true;
@@ -192,13 +273,26 @@ form.addEventListener("submit", async (event) => {
   warnings.replaceChildren();
   list.replaceChildren();
   detailBody.replaceChildren();
+  setDetailMessage("");
+  searchStatus.textContent = "";
+  rows = [];
+  rowButtons = [];
   selectedIndex = -1;
+}
 
-  const eventId = input.value.trim();
+async function openTimeline(eventId, gameButton) {
+  clearTimeline();
   if (!eventId || eventId === "." || eventId === "..") {
     searchStatus.textContent = "올바른 경기 ID 하나를 입력해 주세요.";
     return;
   }
+  if (!eventBrowser.hidden) {
+    lastGameButton = gameButton;
+    eventBrowser.hidden = true;
+    backToEvents.hidden = false;
+    backToEvents.focus();
+  }
+  input.value = eventId;
   const request = new AbortController();
   timelineRequest = request;
   eventPath = `/api/events/${encodeURIComponent(eventId)}`;
@@ -210,7 +304,22 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     if (!request.signal.aborted) searchStatus.textContent = error.message;
   }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  openTimeline(input.value.trim());
+});
+
+backToEvents.addEventListener("click", () => {
+  clearTimeline();
+  backToEvents.hidden = true;
+  eventBrowser.hidden = false;
+  (lastGameButton?.isConnected ? lastGameButton : eventDate).focus();
 });
 
 previous.addEventListener("click", () => selectSnapshot(selectedIndex - 1));
 next.addEventListener("click", () => selectSnapshot(selectedIndex + 1));
+eventDate.addEventListener("change", loadEventList);
+eventLeague.addEventListener("change", showEventList);
+loadEventList();
