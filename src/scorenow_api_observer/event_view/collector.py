@@ -14,6 +14,7 @@ from scorenow_api_observer.bets_api_request_log import (
     parse_rate_limit_headers,
     start_bets_api_request,
 )
+from scorenow_api_observer.event_view.game_list import apply_capture_to_game_list
 from scorenow_api_observer.event_view.models import CaptureMetadata, EventObservation
 from scorenow_api_observer.event_view.response import (
     InvalidEventViewResponseShapeError,
@@ -118,6 +119,7 @@ def capture_event_view(
     )
 
     # 응답 분석
+    response_json = None
     try:
         response_json = response.json()
     except ValueError:
@@ -161,6 +163,7 @@ def capture_event_view(
     metadata_file_path = save_capture_metadata(metadata)
 
     event_observations = []
+    saved_observations = []
     observation_save_failures: list[EventObservationSaveFailure] = []
     for observable_event in observable_events:
         event_observation = EventObservation(
@@ -170,7 +173,7 @@ def capture_event_view(
         )
         event_observations.append(event_observation)
         try:
-            save_event_observation(event_observation)
+            observation_path = save_event_observation(event_observation)
         except OSError as error:
             observation_save_failures.append(
                 EventObservationSaveFailure(
@@ -178,6 +181,13 @@ def capture_event_view(
                     error_message=str(error),
                 )
             )
+        else:
+            if observation_path.parent.name == event_observation.event_id:
+                saved_observations.append(event_observation)
+
+    apply_capture_to_game_list(
+        metadata, metadata_file_path, saved_observations, response_json
+    )
 
     return CaptureResult(
         response=response,

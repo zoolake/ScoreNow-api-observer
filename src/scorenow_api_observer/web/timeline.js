@@ -127,8 +127,11 @@ async function loadEventList() {
     eventDate.value = listing.date ?? "";
     showLeagueOptions(listing.leagues);
     showEventList();
-  } catch (error) {
-    if (!request.signal.aborted) eventListStatus.textContent = error.message;
+  } catch {
+    if (!request.signal.aborted) {
+      eventListing = undefined;
+      eventListStatus.textContent = "경기 목록 조회 실패";
+    }
   }
 }
 

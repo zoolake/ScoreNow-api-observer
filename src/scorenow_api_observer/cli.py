@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -80,6 +81,11 @@ from scorenow_api_observer.event_view.comparison import (
     compare_with_previous_observation,
     convert_to_structure_change_record,
     find_latest_observations,
+)
+from scorenow_api_observer.event_view.game_list import (
+    GAME_LIST_DATABASE,
+    game_list_write_error_reason,
+    rebuild_event_view_game_list,
 )
 from scorenow_api_observer.event_view.models import EventObservation
 from scorenow_api_observer.event_view.observation import (
@@ -1594,6 +1600,28 @@ def inspect_timeline(
             "자세한 내용은 보고서를 확인하세요.",
             err=True,
         )
+
+
+@app.command("rebuild-event-view-game-list")
+def rebuild_game_list() -> None:
+    """저장된 Event View에서 날짜별 경기 목록을 다시 만듭니다."""
+
+    try:
+        build = rebuild_event_view_game_list()
+    except (OSError, sqlite3.Error) as error:
+        typer.echo(
+            f"❌ 경기 목록을 구축하지 못했습니다. {game_list_write_error_reason(error)}",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
+
+    typer.echo("💾 경기 목록 구축을 마쳤습니다.")
+    typer.echo(f"  • 경기 {build.game_count}개")
+    typer.echo(f"  • 저장 위치 {GAME_LIST_DATABASE}")
+    if build.failure_counts:
+        typer.echo(f"⚠️ 읽지 못한 저장본 {build.failure_counts.total()}건", err=True)
+        for reason, count in sorted(build.failure_counts.items()):
+            typer.echo(f"  • {reason} {count}건", err=True)
 
 
 @app.command("serve-timeline")

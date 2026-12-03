@@ -1,14 +1,22 @@
 import json
+import sqlite3
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from socket import socket
+from threading import Event, current_thread
 from types import SimpleNamespace
 from typing import cast
 
 import httpx
 import pytest
+from typer.testing import CliRunner
 
+from scorenow_api_observer import cli
+from scorenow_api_observer.cli import app
+from scorenow_api_observer.event_view import collector
 from scorenow_api_observer.event_view.models import CaptureMetadata, EventObservation
 from scorenow_api_observer.event_view.storage import (
     save_capture_metadata,
@@ -31,6 +39,7 @@ from scorenow_api_observer.timeline_viewer import (
 )
 
 START = datetime(2026, 10, 27, 11, 30, tzinfo=UTC)
+GAME_LIST_DB = Path("data/state/event-view/game-list.sqlite3")
 
 
 @pytest.fixture
@@ -201,6 +210,348 @@ def _get_json(
     return int(header.split()[1]), body
 
 
+def test_rebuild_game_list_groups_legacy_capture_and_keeps_archive_read_only(
+    archive, monkeypatch
+):
+    midnight = int(datetime(2026, 12, 1, 15, tzinfo=UTC).timestamp())
+    first, legacy_metadata, first_raw = _capture(
+        0, {"time": midnight - 600}, batch=True
+    )
+    legacy = json.loads(legacy_metadata.read_text())
+    legacy.pop("schema_version")
+    legacy["event_ids"] = legacy.pop("requested_event_ids")
+    legacy_metadata.write_text(json.dumps(legacy))
+    payload = json.loads(first_raw.read_bytes())
+    payload["results"][0]["time"] = midnight - 60
+    first_raw.write_text(json.dumps(payload))
+    save_event_observation(
+        EventObservation(
+            event_id="other",
+            capture_metadata_file_path=str(legacy_metadata),
+            result_index=0,
+        )
+    )
+    _capture(1, {"time": midnight + 600, "home": {"name": "정정 홈팀"}})
+    _capture(2, {"home": {"name": "새 이름"}})
+    _, _, missing_raw = _capture(3, {"time": midnight}, event_id="missing")
+    missing_raw.unlink()
+    invalid, _, _ = _capture(4, {"time": midnight}, event_id="invalid")
+    fields = json.loads(invalid.read_text())
+    invalid.write_text(json.dumps({**fields, "result_index": 5}))
+    wrong_id = first.parent.with_name("wrong-id") / first.name
+    wrong_id.parent.mkdir()
+    wrong_id.write_bytes(first.read_bytes())
+    outside_observation = first.with_name("outside.json")
+    outside = Path("outside.json")
+    outside.write_bytes(first.read_bytes())
+    outside_observation.symlink_to(outside.resolve())
+    _, outside_metadata, _ = _capture(5, {"time": midnight}, event_id="outside")
+    fields = json.loads(outside_metadata.read_text())
+    outside_metadata.write_text(json.dumps({**fields, "raw_file_path": str(outside)}))
+
+    original_files = {path: path.read_bytes() for path in Path(".").rglob("*.json")}
+    monkeypatch.delenv("BETS_API_TOKEN", raising=False)
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: pytest.fail("유료 API 호출"))
+    read_counts: dict[Path, int] = {}
+    read_text = Path.read_text
+
+    def count_reads(path, *args, **kwargs):
+        if path in {legacy_metadata.resolve(), first_raw.resolve()}:
+            read_counts[path] = read_counts.get(path, 0) + 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    result = CliRunner().invoke(app, ["rebuild-event-view-game-list"])
+
+    assert result.exit_code == 0, result.output
+    assert "경기 2개" in result.stdout
+    assert "읽지 못한 저장본 5건" in result.stderr
+    assert read_counts == {legacy_metadata.resolve(): 1, first_raw.resolve(): 1}
+    with closing(sqlite3.connect(GAME_LIST_DB)) as database:
+        assert database.execute(
+            "SELECT event_id, game_date, home_name FROM games ORDER BY game_date"
+        ).fetchall() == [
+            ("other", "2026-12-01", "팀명 미상"),
+            ("13360209", "2026-12-02", "정정 홈팀"),
+        ]
+    assert {path: path.read_bytes() for path in original_files} == original_files
+
+
+def test_rebuild_game_list_accepts_empty_archive(archive):
+    result = CliRunner().invoke(app, ["rebuild-event-view-game-list"])
+
+    assert result.exit_code == 0, result.output
+    assert "경기 0개" in result.stdout
+    assert result.stderr == ""
+    assert GAME_LIST_DB.is_file()
+
+
+def _rebuild_game_list() -> None:
+    result = CliRunner().invoke(app, ["rebuild-event-view-game-list"])
+    assert result.exit_code == 0, result.output
+
+
+def _collect_games(
+    monkeypatch: pytest.MonkeyPatch, minute: int, *events: dict[str, object]
+) -> collector.CaptureResult:
+    class CaptureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return START + timedelta(minutes=minute)
+
+    response = httpx.Response(
+        200,
+        json={"results": events},
+        request=httpx.Request("GET", "https://example.test"),
+    )
+    response.elapsed = timedelta(milliseconds=1)
+    monkeypatch.setattr(collector, "datetime", CaptureClock)
+    monkeypatch.setattr(collector, "get_event_view", lambda **_kwargs: response)
+    return collector.capture_event_view(
+        base_url="https://example.test",
+        token="test-token",
+        requested_event_ids=[str(event["id"]) for event in events],
+    )
+
+
+def test_collection_indexes_only_saved_observations_and_keeps_latest_valid_game(
+    archive, monkeypatch
+):
+    _rebuild_game_list()
+    # 일반 파일로 막힌 경기 폴더에는 관측을 저장할 수 없습니다.
+    blocked = Path("data/observations/event-view/blocked")
+    blocked.parent.mkdir(parents=True)
+    blocked.touch()
+    start = int(START.timestamp())
+    game = {"id": "1", "time": start, "home": {"name": "가장 최근 유효 경기"}}
+    capture = _collect_games(
+        monkeypatch,
+        3,
+        game,
+        {"id": "blocked", "time": start},
+        {"id": "undated"},
+    )
+    assert [failure.event_id for failure in capture.observation_save_failures] == [
+        "blocked"
+    ]
+    assert [observation.event_id for observation in capture.event_observations] == [
+        "1",
+        "blocked",
+        "undated",
+    ]
+
+    status, body = _get_json("/api/events")
+    assert status == 200
+    (indexed,) = json.loads(body)["events"]
+    assert indexed["home_name"] == "가장 최근 유효 경기"
+
+    _collect_games(monkeypatch, 3, game)
+    _collect_games(monkeypatch, 2, {**game, "time": start - 86400})
+    _collect_games(monkeypatch, 4, {"id": "1", "home": {"name": "시각 없는 경기"}})
+
+    assert _get_json("/api/events") == (200, body)
+    _, earlier = _get_json("/api/events?date=2026-10-26")
+    assert json.loads(earlier)["events"] == []
+
+
+def test_watch_keeps_collecting_after_game_list_transaction_rolls_back(
+    archive, monkeypatch
+):
+    start = int(START.timestamp())
+    for event_id in ("1", "2"):
+        _capture(0, {"time": start, "home": {"name": "기존 이름"}}, event_id=event_id)
+    _rebuild_game_list()
+    normal_listing = _get_json("/api/events")
+    with closing(sqlite3.connect(GAME_LIST_DB)) as database:
+        database.execute(
+            """
+            CREATE TRIGGER fail_second_game BEFORE INSERT ON games
+            WHEN NEW.event_id = '2' AND NEW.home_name = '실패'
+            BEGIN
+                SELECT RAISE(ABORT, 'test-token: 공개할 수 없는 SQLite 메시지');
+            END
+            """
+        )
+
+    minute = 0
+
+    class CaptureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return START + timedelta(minutes=minute)
+
+    def next_response(**_kwargs):
+        nonlocal minute
+        minute += 1
+        name = "실패" if minute == 1 else "복구"
+        response = httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"id": event_id, "time": start, "home": {"name": name}}
+                    for event_id in ("1", "2")
+                ]
+                + [{"id": "undated"}]
+            },
+            request=httpx.Request("GET", "https://example.test"),
+        )
+        response.elapsed = timedelta(milliseconds=1)
+        return response
+
+    def check_failed_batch(_seconds):
+        assert _get_json("/api/events") == normal_listing
+
+    monkeypatch.setenv("BETS_API_TOKEN", "test-token")
+    monkeypatch.setenv("BETS_API_BASE_URL", "https://example.test")
+    monkeypatch.setattr(collector, "datetime", CaptureClock)
+    monkeypatch.setattr(collector, "get_event_view", next_response)
+    monkeypatch.setattr(cli.time, "sleep", check_failed_batch)
+    result = CliRunner().invoke(
+        app, ["watch", "--event-ids", "1,2,undated", "--max-cycles", "2"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert minute == 2
+    warning = "⚠️ 경기 목록 갱신 실패"
+    assert result.stderr.count(warning) == 1
+    assert warning not in result.stdout
+    assert "test-token" not in result.output
+    assert "SQLite 제약 조건 위반" in result.stderr
+    assert "SQLITE_CONSTRAINT_TRIGGER" in result.stderr
+    assert "갱신 대상 경기 ID: 1, 2" in result.stderr
+    snapshot_id = "20261027T113100000000Z_capture"
+    metadata = Path(f"data/metadata/event-view/2026-10-27/{snapshot_id}.json")
+    assert str(metadata) in result.stderr
+    assert metadata.is_file()
+    assert Path(json.loads(metadata.read_text())["raw_file_path"]).is_file()
+    for event_id in ("1", "2", "undated"):
+        assert _get_json(f"/api/events/{event_id}/snapshots/{snapshot_id}")[0] == 200
+    assert [
+        game["home_name"] for game in json.loads(_get_json("/api/events")[1])["events"]
+    ] == [
+        "복구",
+        "복구",
+    ]
+
+
+def test_rebuild_rechecks_restored_and_added_observations(archive, monkeypatch):
+    start = int(START.timestamp())
+    _capture(0, {"time": start}, event_id="existing")
+    _, _, missing = _capture(1, {"time": start}, event_id="restored")
+    original_raw = missing.read_bytes()
+    missing.unlink()
+    _rebuild_game_list()
+    assert json.loads(_get_json("/api/events")[1])["partial"] is True
+
+    read_text = Path.read_text
+    restored = False
+
+    def restore_after_read_failure(path, *args, **kwargs):
+        nonlocal restored
+        if path == missing.resolve() and not restored:
+            restored = True
+            with pytest.raises(FileNotFoundError):
+                read_text(path, *args, **kwargs)
+            missing.write_bytes(original_raw)
+            _capture(2, {"time": start}, event_id="added")
+            raise FileNotFoundError(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", restore_after_read_failure)
+    _rebuild_game_list()
+
+    assert restored
+    listing = json.loads(_get_json("/api/events")[1])
+    assert [game["event_id"] for game in listing["events"]] == [
+        "added",
+        "existing",
+        "restored",
+    ]
+    assert listing["partial"] is False
+
+
+def test_capture_saved_after_final_scan_waits_until_rebuild_is_published(
+    archive, monkeypatch
+):
+    start = int(START.timestamp())
+    _capture(0, {"time": start}, event_id="existing")
+    _rebuild_game_list()
+    _capture(1, {"time": start}, event_id="unindexed")
+    original_listing = _get_json("/api/events")
+    rebuild_thread = current_thread()
+    writer_started = Event()
+    connect = sqlite3.connect
+
+    def observe_connection(*args, **kwargs):
+        database = connect(*args, **kwargs)
+        if current_thread() != rebuild_thread:
+            database.set_trace_callback(
+                lambda sql: writer_started.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+        return database
+
+    iterdir = Path.iterdir
+    scans = 0
+    pending: Future[collector.CaptureResult] | None = None
+    with ThreadPoolExecutor(max_workers=1) as executor:
+
+        def collect_after_final_scan(path):
+            nonlocal scans, pending
+            children = list(iterdir(path))
+            if path == Path("data/observations/event-view"):
+                scans += 1
+                if scans == 2:
+                    pending = executor.submit(
+                        _collect_games,
+                        monkeypatch,
+                        2,
+                        {"id": "concurrent", "time": start},
+                    )
+                    assert writer_started.wait(3)
+                    assert _get_json("/api/events") == original_listing
+                    assert not pending.done()
+            return iter(children)
+
+        monkeypatch.setattr(sqlite3, "connect", observe_connection)
+        monkeypatch.setattr(Path, "iterdir", collect_after_final_scan)
+        _rebuild_game_list()
+        assert pending is not None
+        assert not pending.result(timeout=3).observation_save_failures
+
+    listing = json.loads(_get_json("/api/events")[1])
+    assert [game["event_id"] for game in listing["events"]] == [
+        "concurrent",
+        "existing",
+        "unindexed",
+    ]
+
+
+def test_rebuild_publication_failure_preserves_previous_games_and_status(archive):
+    start = int(START.timestamp())
+    _capture(0, {"time": start}, event_id="original")
+    _, _, missing = _capture(1, {"time": start}, event_id="restored")
+    original_raw = missing.read_bytes()
+    missing.unlink()
+    _rebuild_game_list()
+    original_listing = _get_json("/api/events")
+    missing.write_bytes(original_raw)
+    with closing(sqlite3.connect(GAME_LIST_DB)) as database:
+        database.execute(
+            """
+            CREATE TRIGGER fail_publication BEFORE INSERT ON build_status
+            BEGIN
+                SELECT RAISE(ABORT, '게시 실패 주입');
+            END
+            """
+        )
+
+    result = CliRunner().invoke(app, ["rebuild-event-view-game-list"])
+
+    assert result.exit_code == 1
+    assert "경기 목록을 구축하지 못했습니다" in result.stderr
+    assert _get_json("/api/events") == original_listing
+
+
 def test_read_only_http_routes_work_without_token_and_report_partial_failure(
     archive, monkeypatch
 ):
@@ -247,6 +598,11 @@ def test_event_list_uses_kst_game_dates_and_defaults_to_latest(archive, monkeypa
     _capture(0, {**game, "time": midnight + 60}, event_id="3")
     _capture(1, {**game, "time": str(midnight - 60)}, event_id="1")
     _capture(2, {**game, "time": midnight}, event_id="2")
+    _rebuild_game_list()
+    Path("data/observations").rename("observations")
+    Path("data/raw").rename("raw")
+    Path("data/metadata").rename("metadata")
+    original_database = GAME_LIST_DB.read_bytes()
 
     status, body = _get_json("/api/events")
     assert status == 200
@@ -266,6 +622,8 @@ def test_event_list_uses_kst_game_dates_and_defaults_to_latest(archive, monkeypa
     status, body = _get_json("/api/events?date=2026-12-01")
     assert status == 200
     assert [game["event_id"] for game in json.loads(body)["events"]] == ["1"]
+    assert GAME_LIST_DB.read_bytes() == original_database
+    assert list(GAME_LIST_DB.parent.iterdir()) == [GAME_LIST_DB]
 
 
 def test_event_list_displays_korean_sport_names(archive):
@@ -276,6 +634,7 @@ def test_event_list_displays_korean_sport_names(archive):
     _capture(3, {"time": noon, "sport_id": "unknown"}, event_id="4")
     _capture(4, {"sport_id": "18"}, event_id="3")
     _capture(5, {"time": noon, "sport_id": None}, event_id="5")
+    _rebuild_game_list()
 
     status, body = _get_json("/api/events?date=2026-12-01")
 
@@ -284,7 +643,7 @@ def test_event_list_displays_korean_sport_names(archive):
     assert {game["event_id"]: game["sport_name"] for game in games} == {
         "1": "야구",
         "2": "축구",
-        "3": "농구",
+        "3": "축구",
         "4": "종목 미상",
         "5": "종목 미상",
     }
@@ -301,13 +660,14 @@ def test_event_list_rejects_nonlocal_host(archive):
     assert _get_json("/api/events", host="other.example:8765")[0] == 400
 
 
-def test_event_list_keeps_latest_valid_schedule_and_latest_readable_names(archive):
+def test_event_list_keeps_schedule_and_names_from_the_same_valid_snapshot(archive):
     midnight = int(datetime(2026, 12, 1, 15, tzinfo=UTC).timestamp())
     _capture(0, {"time": midnight - 600})
     _capture(1, {"time": midnight + 600})
-    _capture(2, {"time": midnight + 600})
+    _capture(2, {"time": midnight + 600, "home": {"name": "당시 홈팀"}})
     observation, _, _ = _capture(3, {"time": True, "home": {"name": "정정 홈팀"}})
     observation.rename(observation.with_name("earlier_filename.json"))
+    _rebuild_game_list()
 
     status, body = _get_json("/api/events?date=2026-12-01")
     assert status == 200
@@ -318,7 +678,7 @@ def test_event_list_keeps_latest_valid_schedule_and_latest_readable_names(archiv
     (game,) = json.loads(body)["events"]
     assert game["event_id"] == "13360209"
     assert game["scheduled_at"] == "2026-12-02T00:10:00+09:00"
-    assert game["home_name"] == "정정 홈팀"
+    assert game["home_name"] == "당시 홈팀"
 
 
 def test_event_list_reports_partial_reads_and_keeps_readable_games(archive):
@@ -341,6 +701,7 @@ def test_event_list_reports_partial_reads_and_keeps_readable_games(archive):
     no_date, _, _ = _capture(1, {"time": "잘못된 시각"}, event_id="2")
     _, _, missing_raw = _capture(2, {"time": noon}, event_id="3")
     missing_raw.unlink()
+    _rebuild_game_list()
 
     status, body = _get_json("/api/events?date=2026-12-01")
     assert status == 200
@@ -361,7 +722,7 @@ def test_event_list_reports_partial_reads_and_keeps_readable_games(archive):
 
 
 def test_event_list_distinguishes_empty_results_from_partial_reads(archive):
-    _capture(0, {})
+    _rebuild_game_list()
     status, body = _get_json("/api/events")
     assert status == 200
     assert json.loads(body) == {
@@ -380,6 +741,29 @@ def test_event_list_distinguishes_empty_results_from_partial_reads(archive):
     }
 
 
+@pytest.mark.parametrize("database_state", ["missing", "corrupt", "unbuilt"])
+def test_unavailable_game_list_returns_503_and_leaves_event_details_available(
+    archive, database_state
+):
+    observation, _, _ = _capture(0, {"time": 1764558000})
+    if database_state != "missing":
+        GAME_LIST_DB.parent.mkdir(parents=True)
+        if database_state == "corrupt":
+            GAME_LIST_DB.write_bytes(b"invalid sqlite database")
+        else:
+            with closing(sqlite3.connect(GAME_LIST_DB)) as database:
+                database.execute(
+                    "CREATE TABLE build_status (id INTEGER, read_failures INTEGER)"
+                )
+
+    status, body = _get_json("/api/events")
+    assert status == 503
+    assert json.loads(body) == {"error": "경기 목록 조회 실패"}
+    assert GAME_LIST_DB.exists() == (database_state != "missing")
+    assert _get_json("/api/events/13360209/timeline")[0] == 200
+    assert _get_json(f"/api/events/13360209/snapshots/{observation.stem}")[0] == 200
+
+
 def test_event_list_offers_leagues_by_id_for_the_selected_date(archive):
     noon = int(datetime(2026, 12, 1, 3, tzinfo=UTC).timestamp())
     _capture(0, {"time": noon, "league": {"id": "42"}}, event_id="1")
@@ -391,6 +775,7 @@ def test_event_list_offers_leagues_by_id_for_the_selected_date(archive):
         {"time": noon + 86400, "league": {"id": "99", "name": "챔피언십"}},
         event_id="5",
     )
+    _rebuild_game_list()
 
     status, body = _get_json("/api/events?date=2026-12-01")
     assert status == 200
@@ -405,21 +790,41 @@ def test_event_list_offers_leagues_by_id_for_the_selected_date(archive):
     assert json.loads(body)["leagues"] == [{"id": "99", "name": "챔피언십"}]
 
 
-def test_listed_game_can_open_its_timeline_across_kst_midnight(archive):
+def test_rebuild_and_new_capture_feed_game_list_timeline_and_snapshot(
+    archive, monkeypatch
+):
     start = int(datetime(2026, 10, 27, 14, 50, tzinfo=UTC).timestamp())
     first, _, _ = _capture(209, {"time": start, "time_status": "1"})
-    last, _, _ = _capture(211, {"time": start, "time_status": "3"})
+    _rebuild_game_list()
+    status, body = _get_json("/api/events?date=2026-10-27")
+    assert status == 200
+    (original,) = json.loads(body)["events"]
+    assert original["home_name"] == "팀명 미상"
+
+    latest = _collect_games(
+        monkeypatch,
+        211,
+        {
+            "id": "13360209",
+            "sport_id": "16",
+            "time": start,
+            "time_status": "3",
+            "home": {"name": "서울"},
+        },
+    )
+    last_id = latest.metadata_file_path.stem
     status, body = _get_json("/api/events?date=2026-10-27")
     assert status == 200
     (game,) = json.loads(body)["events"]
+    assert game["home_name"] == "서울"
 
     path = f"/api/events/{game['event_id']}"
     status, body = _get_json(f"{path}/timeline")
     assert status == 200
     assert [row["snapshot_id"] for row in json.loads(body)["rows"]] == [
         first.stem,
-        last.stem,
+        last_id,
     ]
-    status, body = _get_json(f"{path}/snapshots/{last.stem}")
+    status, body = _get_json(f"{path}/snapshots/{last_id}")
     assert status == 200
     assert json.loads(json.loads(body)["event_json"])["time_status"] == "3"

@@ -1,20 +1,18 @@
 import json
 import re
-from collections import defaultdict
-from collections.abc import Callable
-from contextlib import suppress
-from datetime import UTC, date, datetime
-from functools import cache
+from datetime import UTC, date
 from pathlib import Path
-from typing import Any, TypedDict
-from zoneinfo import ZoneInfo
+from typing import TypedDict
 
+from scorenow_api_observer.event_view.game_list import (
+    UNKNOWN_LEAGUE,
+    EventSummary,
+    read_game_list,
+)
 from scorenow_api_observer.event_view.storage import (
     OBSERVATION_DIRECTORY,
-    find_event_observation_paths,
     find_event_observation_paths_for_event,
     load_event_observation,
-    load_json_file,
     resolve_archive_path,
 )
 from scorenow_api_observer.reporting.event_timeline import (
@@ -29,9 +27,6 @@ from scorenow_api_observer.reporting.timeline_config import load_timeline_fields
 from scorenow_api_observer.sport_config import load_sport_codes_by_id
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
-_KST = ZoneInfo("Asia/Seoul")
-_UNKNOWN_LEAGUE = "리그 미상"
-_SPORT_NAMES = {"football": "축구", "baseball": "야구", "basketball": "농구"}
 
 
 class InvalidTimelineIdError(ValueError):
@@ -70,16 +65,6 @@ class SnapshotView(TypedDict):
     event_json: str
 
 
-class EventSummary(TypedDict):
-    event_id: str
-    scheduled_at: str
-    sport_name: str
-    league_id: str | None
-    league_name: str
-    home_name: str
-    away_name: str
-
-
 class LeagueOption(TypedDict):
     id: str
     name: str
@@ -103,8 +88,6 @@ def _read_observed_event(
     path: Path,
     event_id: str,
     sport_codes_by_id: dict[str, str],
-    *,
-    read_json: Callable[[Path], Any] = load_json_file,
 ) -> ObservedEvent:
     observation = load_event_observation(
         resolve_archive_path(path, OBSERVATION_DIRECTORY)
@@ -115,30 +98,10 @@ def _read_observed_event(
         observation=observation,
         sport_code_by_id=sport_codes_by_id,
         restrict_to_archive=True,
-        read_json=read_json,
     )
     if event.captured_at.utcoffset() is None:
         raise ValueError("저장 기록의 수집 시각에 시간대가 없습니다.")
     return event
-
-
-def _scheduled_start(value: object) -> datetime | None:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return None
-    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value) is None:
-        return None
-    try:
-        return datetime.fromtimestamp(int(value), UTC).astimezone(_KST)
-    except (ValueError, OverflowError, OSError) as _error:
-        return None
-
-
-def _event_field(data: dict[str, Any], group: str, field: str) -> str | None:
-    item = data.get(group)
-    value = item.get(field) if isinstance(item, dict) else None
-    if field == "id" and isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def _league_options(events: list[EventSummary]) -> list[LeagueOption]:
@@ -147,7 +110,7 @@ def _league_options(events: list[EventSummary]) -> list[LeagueOption]:
         league_id = event["league_id"]
         if (
             league_id is not None
-            and names_by_id.get(league_id, _UNKNOWN_LEAGUE) == _UNKNOWN_LEAGUE
+            and names_by_id.get(league_id, UNKNOWN_LEAGUE) == UNKNOWN_LEAGUE
         ):
             names_by_id[league_id] = event["league_name"]
     return [
@@ -159,67 +122,9 @@ def _league_options(events: list[EventSummary]) -> list[LeagueOption]:
 
 
 def load_event_list(requested_date: date | None) -> EventListView:
-    sport_codes: dict[str, str] = {}
-    with suppress(OSError, ValueError):
-        sport_codes = load_sport_codes_by_id()
-
-    read_json = cache(load_json_file)
-    snapshots_by_event: dict[str, list[ObservedEvent]] = defaultdict(list)
-    partial = False
-    for path in find_event_observation_paths():
-        if path.parent.parent != OBSERVATION_DIRECTORY:
-            continue
-        try:
-            event_id = _validated_id(path.parent.name, "경기 ID")
-            event = _read_observed_event(
-                path, event_id, sport_codes, read_json=read_json
-            )
-        except (OSError, ValueError, KeyError, TypeError) as _error:
-            partial = True
-            continue
-        snapshots_by_event[event.event_id].append(event)
-
-    scheduled_events: list[tuple[datetime, EventSummary]] = []
-    for event_id, snapshots in snapshots_by_event.items():
-        snapshots.sort(key=observed_event_sort_key, reverse=True)
-        start = next(
-            (
-                time
-                for snapshot in snapshots
-                if (time := _scheduled_start(snapshot.event_data.get("time")))
-                is not None
-            ),
-            None,
-        )
-        if start is None:
-            continue
-        latest = snapshots[0]
-        data = latest.event_data
-        summary = EventSummary(
-            event_id=event_id,
-            scheduled_at=start.isoformat(),
-            sport_name=_SPORT_NAMES.get(latest.sport_code or "", "종목 미상"),
-            league_id=_event_field(data, "league", "id"),
-            league_name=_event_field(data, "league", "name") or _UNKNOWN_LEAGUE,
-            home_name=_event_field(data, "home", "name") or "팀명 미상",
-            away_name=_event_field(data, "away", "name") or "팀명 미상",
-        )
-        scheduled_events.append((start, summary))
-
-    selected_date = requested_date or max(
-        (start.date() for start, _ in scheduled_events), default=None
-    )
-    sorted_events = sorted(
-        (
-            (start, game)
-            for start, game in scheduled_events
-            if start.date() == selected_date
-        ),
-        key=lambda item: (item[0].astimezone(UTC), item[1]["event_id"]),
-    )
-    events = [game for _, game in sorted_events]
+    selected_date, events, partial = read_game_list(requested_date)
     return EventListView(
-        date=selected_date.isoformat() if selected_date is not None else None,
+        date=selected_date,
         events=events,
         leagues=_league_options(events),
         partial=partial,

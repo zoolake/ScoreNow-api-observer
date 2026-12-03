@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,7 +64,13 @@ class TimelineRequestHandler(BaseHTTPRequestHandler):
                             {"error": "날짜를 YYYY-MM-DD 형식으로 입력해 주세요."},
                         )
                         return
-                payload = load_event_list(requested_date)
+                try:
+                    payload = load_event_list(requested_date)
+                except sqlite3.Error, OSError, ValueError, TypeError, OverflowError:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE, {"error": "경기 목록 조회 실패"}
+                    )
+                    return
             elif (
                 len(parts) == 5
                 and parts[1:3] == ["api", "events"]
