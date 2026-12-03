@@ -854,6 +854,9 @@ VM에서 SSH 포트 포워딩이 허용돼 있으면, 자신의 컴퓨터에서 
 ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 VM_SSH_TARGET
 ```
 
+날짜별 경기 목록의 Oracle VM 전후 측정값과 재측정 방법은
+[Event View 경기 목록 성능](docs/event-view-game-list-performance.md)에 정리했습니다.
+
 ## 다중 이벤트 처리 원칙
 
 - **Capture**는 Event View API 요청 한 번의 기록입니다. 요청 전체의 원문과 HTTP·분석 메타데이터를 한 번만 저장합니다.
