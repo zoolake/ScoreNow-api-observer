@@ -170,9 +170,10 @@ def test_snapshot_distinguishes_missing_observations_and_missing_raw(archive):
     assert not isinstance(failure.value, SnapshotNotFoundError)
 
 
-def test_snapshot_rejects_reference_to_a_different_event(archive):
+@pytest.mark.parametrize("other_id", ["other", 12457652])
+def test_snapshot_rejects_reference_to_a_different_event(archive, other_id):
     observation, _, raw_path = _capture(0, {})
-    raw_path.write_text('{"results":[{"id":"other"}]}')
+    raw_path.write_text(json.dumps({"results": [{"id": other_id}]}))
     with pytest.raises(ValueError, match="일치하지 않습니다"):
         load_snapshot_view("13360209", observation.stem)
 
@@ -248,6 +249,10 @@ def test_rebuild_game_list_groups_legacy_capture_and_keeps_archive_read_only(
     _, outside_metadata, _ = _capture(5, {"time": midnight}, event_id="outside")
     fields = json.loads(outside_metadata.read_text())
     outside_metadata.write_text(json.dumps({**fields, "raw_file_path": str(outside)}))
+    _, _, mismatched_raw = _capture(6, {"time": midnight}, event_id="12456948")
+    mismatched_raw.write_text(
+        json.dumps({"results": [{"id": 12457652, "time": midnight}]})
+    )
 
     original_files = {path: path.read_bytes() for path in Path(".").rglob("*.json")}
     monkeypatch.delenv("BETS_API_TOKEN", raising=False)
@@ -265,7 +270,7 @@ def test_rebuild_game_list_groups_legacy_capture_and_keeps_archive_read_only(
 
     assert result.exit_code == 0, result.output
     assert "경기 2개" in result.stdout
-    assert "읽지 못한 저장본 5건" in result.stderr
+    assert "읽지 못한 저장본 6건" in result.stderr
     assert read_counts == {legacy_metadata.resolve(): 1, first_raw.resolve(): 1}
     with closing(sqlite3.connect(GAME_LIST_DB)) as database:
         assert database.execute(
@@ -301,7 +306,8 @@ def _collect_games(
 
     response = httpx.Response(
         200,
-        json={"results": events},
+        content=(json.dumps({"results": events}, indent=2) + "\n").encode(),
+        headers={"content-type": "application/json"},
         request=httpx.Request("GET", "https://example.test"),
     )
     response.elapsed = timedelta(milliseconds=1)
@@ -312,6 +318,41 @@ def _collect_games(
         token="test-token",
         requested_event_ids=[str(event["id"]) for event in events],
     )
+
+
+def test_collection_lists_games_with_integer_ids_and_preserves_raw_response(
+    archive, monkeypatch
+):
+    _rebuild_game_list()
+    start = int(START.timestamp())
+    capture = _collect_games(
+        monkeypatch,
+        0,
+        {"id": 12457652, "sport_id": "1", "time": start},
+        {"id": 12456948, "sport_id": "1", "time": start},
+    )
+
+    assert capture.raw_file_path.read_bytes() == capture.response.content
+    metadata = json.loads(capture.metadata_file_path.read_text())
+    assert metadata["returned_event_ids"] == ["12457652", "12456948"]
+    assert metadata["response_issues"] == []
+    observation_path = (
+        Path("data/observations/event-view/12456948") / capture.metadata_file_path.name
+    )
+    observation = json.loads(observation_path.read_text())
+    assert observation["event_id"] == "12456948"
+    assert observation["result_index"] == 1
+
+    status, body = _get_json("/api/events?date=2026-10-27")
+    assert status == 200
+    assert {game["event_id"] for game in json.loads(body)["events"]} == {
+        "12456948",
+        "12457652",
+    }
+    detail = load_snapshot_view("12456948", observation_path.stem)
+    raw_id = json.loads(detail["event_json"])["id"]
+    assert type(raw_id) is int
+    assert raw_id == 12456948
 
 
 def test_collection_indexes_only_saved_observations_and_keeps_latest_valid_game(
@@ -790,7 +831,7 @@ def test_event_list_offers_leagues_by_id_for_the_selected_date(archive):
     assert json.loads(body)["leagues"] == [{"id": "99", "name": "챔피언십"}]
 
 
-def test_rebuild_and_new_capture_feed_game_list_timeline_and_snapshot(
+def test_rebuild_and_integer_capture_feed_game_list_timeline_and_comparison(
     archive, monkeypatch
 ):
     start = int(datetime(2026, 10, 27, 14, 50, tzinfo=UTC).timestamp())
@@ -805,7 +846,7 @@ def test_rebuild_and_new_capture_feed_game_list_timeline_and_snapshot(
         monkeypatch,
         211,
         {
-            "id": "13360209",
+            "id": 13360209,
             "sport_id": "16",
             "time": start,
             "time_status": "3",
@@ -828,3 +869,8 @@ def test_rebuild_and_new_capture_feed_game_list_timeline_and_snapshot(
     status, body = _get_json(f"{path}/snapshots/{last_id}")
     assert status == 200
     assert json.loads(json.loads(body)["event_json"])["time_status"] == "3"
+
+    comparison = CliRunner().invoke(app, ["compare", "--event-id", "13360209"])
+    assert comparison.exit_code == 0, comparison.output
+    assert "$.id: string → integer" in comparison.stdout
+    assert not Path("data/changes/event-view").exists()

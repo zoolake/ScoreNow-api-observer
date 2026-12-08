@@ -55,6 +55,15 @@ class EventViewResponseAnalysis:
     issues: list[EventViewResponseIssue]
 
 
+def normalize_event_id(value: object) -> str | None:
+    """Event View 경기 ID를 식별에 사용하는 문자열로 변환합니다."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
 def analyze_event_view_response(
     *,
     requested_event_ids: list[str],
@@ -78,9 +87,9 @@ def analyze_event_view_response(
                 f"Event View 응답의 results[{result_index}] 는 객체여야 합니다."
             )
 
-        event_id = event_result.get("id")
+        event_id = normalize_event_id(event_result.get("id"))
 
-        # Event Id 가 없는 경우
+        # 경기 ID를 식별할 수 없는 경우
         if event_id is None:
             issues.append(
                 EventViewResponseIssue("missing_event_id", None, [result_index])
