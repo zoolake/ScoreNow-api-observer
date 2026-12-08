@@ -11,6 +11,8 @@ from scorenow_api_observer.auto_watch.models import (
 )
 from scorenow_api_observer.event_view.watching import normalize_time_status
 
+NON_RETRYABLE_AUTO_WATCH_STATUS_CODES = frozenset({401, 402, 403, 429})
+
 
 @dataclass(frozen=True)
 class AutoWatchStatusUpdate:

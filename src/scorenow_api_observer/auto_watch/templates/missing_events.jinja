@@ -1,0 +1,5 @@
+⚠️ Event View 응답에서 경기 누락
+- 확인 시각 {{ occurred_at }}
+{% for event_id, last_success in games.items() %}
+- 경기 {{ event_id }} · 마지막 정상 응답 {{ (last_success | local_time) if last_success else "기록 없음" }}
+{% endfor %}

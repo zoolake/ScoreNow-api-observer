@@ -12,10 +12,7 @@ import typer
 from jinja2 import TemplateError
 from pydantic import ValidationError
 
-from scorenow_api_observer.auto_watch.alerts import (
-    NON_RETRYABLE_AUTO_WATCH_STATUS_CODES,
-    AutoWatchAlerts,
-)
+from scorenow_api_observer.auto_watch.alerts import AutoWatchAlerts
 from scorenow_api_observer.auto_watch.config import (
     AUTO_WATCH_CONFIG_PATH,
     AutoWatchConfig,
@@ -41,6 +38,7 @@ from scorenow_api_observer.auto_watch.lock import (
 from scorenow_api_observer.auto_watch.models import AutoWatchState
 from scorenow_api_observer.auto_watch.operations_check import check_operations_alerts
 from scorenow_api_observer.auto_watch.policy import (
+    NON_RETRYABLE_AUTO_WATCH_STATUS_CODES,
     AutoWatchStatusUpdate,
     apply_auto_watch_time_status,
     find_due_auto_watch_events,
@@ -914,7 +912,7 @@ def auto_watch_status(
 
 @app.command("check-operations-alerts")
 def check_operations_alerts_command() -> None:
-    """로컬 실행 상태와 현재 요청량을 디스코드 알림 기준으로 점검합니다."""
+    """수집 상태와 요청량을 점검하고 대기 중인 운영 알림을 보냅니다."""
 
     webhook = load_discord_webhook()
     if webhook is None:
@@ -928,7 +926,12 @@ def check_operations_alerts_command() -> None:
     typer.echo(f"🔎 운영 점검 완료 · 발송 확인 {result.sent_count}건")
     if result.failures:
         for failure in result.failures:
-            if failure.area in {"systemd 상태", "서비스 상태 기록", "서비스 상태 알림"}:
+            if failure.area in {
+                "systemd 상태",
+                "서비스 상태 기록",
+                "서비스 상태 알림",
+                "운영 알림",
+            }:
                 typer.echo(f"⚠️ {failure.error_message}", err=True)
         typer.echo(f"⚠️ 운영 점검 오류 {len(result.failures)}건", err=True)
         raise typer.Exit(code=1)
@@ -1010,12 +1013,6 @@ def auto_watch(
 
     started_at = _utc_now()
     invocation_id = parse_invocation_id(os.getenv("INVOCATION_ID", ""))
-    webhook = load_discord_webhook()
-    alerts = (
-        AutoWatchAlerts(DiscordAlertState(webhook.send))
-        if webhook is not None
-        else None
-    )
 
     try:
         process_lock = acquire_auto_watch_process_lock(now=started_at)
@@ -1036,7 +1033,6 @@ def auto_watch(
             interval_seconds=interval_seconds,
             candidate_check_interval_seconds=candidate_check_interval_seconds,
             max_cycles=max_cycles,
-            alerts=alerts,
             invocation_id=invocation_id,
             started_at=started_at,
         )
@@ -1050,7 +1046,6 @@ def _start_auto_watch(
     interval_seconds: int,
     candidate_check_interval_seconds: int,
     max_cycles: int | None,
-    alerts: AutoWatchAlerts | None = None,
     invocation_id: str | None,
     started_at: datetime,
 ) -> None:
@@ -1137,7 +1132,7 @@ def _start_auto_watch(
         auto_watch_config=auto_watch_config,
         heartbeat=heartbeat,
         invocation_id=invocation_id,
-        alerts=alerts,
+        alerts=AutoWatchAlerts(),
     )
     if not completed:
         raise typer.Exit(code=1)
@@ -1884,9 +1879,12 @@ def _run_auto_watch(
                     "현재 활성 이벤트가 없습니다."
                 )
 
+            completed_at = _utc_now()
             if normal_collection and invocation_id is not None:
                 try:
-                    record_successful_collection(invocation_id, completed_at=_utc_now())
+                    record_successful_collection(
+                        invocation_id, completed_at=completed_at
+                    )
                 except OSError, sqlite3.Error:
                     typer.echo(
                         "⚠️ Auto-watch 정상 수집 시각을 저장하지 못했습니다.", err=True
@@ -1894,7 +1892,7 @@ def _run_auto_watch(
 
             if alerts is not None:
                 alerts.finish_cycle(
-                    now=now,
+                    now=completed_at,
                     transient_failure=transient_failure,
                     normal_collection=normal_collection,
                     active_event_ids=set(active_events_by_id),

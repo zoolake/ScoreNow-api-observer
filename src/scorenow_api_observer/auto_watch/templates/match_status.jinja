@@ -1,0 +1,8 @@
+{% if status == "2" %}
+⚠️ 경기 시간 미정 상태 지속
+{% else %}
+⚠️ 특이 경기 상태 관측
+{% endif %}
+- 경기 {{ event_id }}
+- 관측 시각 {{ occurred_at }}
+- time_status={{ status }}{% if status == "2" %} · 예정 시각 이후 30분 이상{% endif %}

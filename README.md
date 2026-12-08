@@ -565,12 +565,14 @@ API 호출을 하지 않습니다.
 운영 타이머는 매분 Auto-watch의 systemd 상태, 현재 실행의 Heartbeat, 축구·야구의
 정각 구간 요청량을 확인합니다. `DISCORD_WEBHOOK_URL`을 설정하면 수집 중단,
 처리 지연과 재개, 장애 지속, 정상 수집 복구와 요청 한도 경고를 디스코드로 알립니다.
-수집 복구는 재시작한 실행에서 활성 경기의 정상 Event View 수집 주기가 확인될 때
-알립니다.
+Auto-watch 수집기는 웹훅 없이 Event View 반복 실패·복구, 경기 누락·상태 전이,
+연장·승부차기와 예외 종료를 등록합니다. 운영 점검은 다음 발송 기회에 해당 관측을
+보내고 실패한 발송을 재시도합니다. 수집 중단의 복구는 재시작한 실행에서 활성 경기의
+정상 Event View 수집 주기가 확인될 때 알립니다.
 
 지속 알림은 직전 수집 중단 또는 지속 알림의 발송 확인 시각부터 기본 30분마다
 보냅니다. `config/auto_watch.yaml`의 `service_health.reminder_interval_minutes`로
-간격을 조정합니다. 서비스 장애와 발송 대기·확인 상태는
+간격을 조정합니다. 서비스 장애, 경기 관측과 발송 대기·확인 상태는
 `data/state/operations/auto-watch-health.sqlite3`에 저장합니다. 예약 점검과 전환
 절차는 [systemd 운영 문서](deploy/systemd/README.md)에 있습니다.
 

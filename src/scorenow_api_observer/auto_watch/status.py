@@ -57,6 +57,10 @@ ApiRequestRecord = BetsApiRequestRecord | EventViewApiRequestRecord
 Sport = Literal["football", "baseball"]
 
 
+def alert_time(when: datetime) -> str:
+    return f"{when.astimezone(KST):%Y-%m-%d %H:%M:%S} KST"
+
+
 @dataclass(frozen=True)
 class StatusReadFailure:
     area: str

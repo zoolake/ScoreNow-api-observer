@@ -9,19 +9,21 @@ from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from scorenow_api_observer.auto_watch.alerts import (
-    NON_RETRYABLE_AUTO_WATCH_STATUS_CODES,
-    alert_time,
-)
 from scorenow_api_observer.auto_watch.heartbeat import (
     AutoWatchHeartbeat,
     heartbeat_stale_after_seconds,
 )
+from scorenow_api_observer.auto_watch.policy import (
+    NON_RETRYABLE_AUTO_WATCH_STATUS_CODES,
+)
+from scorenow_api_observer.auto_watch.status import alert_time
 from scorenow_api_observer.auto_watch.systemd import AUTO_WATCH_UNIT, AutoWatchService
 from scorenow_api_observer.bets_api_client import EVENT_VIEW_ENDPOINT
+from scorenow_api_observer.discord_alert_state import read_confirmed_alert_episode
 from scorenow_api_observer.discord_webhook import DiscordSender
 
 _RETRY_DELAY = timedelta(minutes=1)
+_REPEATED_FAILURE_LEGACY_KEY = "auto-watch:event-view-failures"
 SERVICE_HEALTH_DB_PATH = Path("data/state/operations/auto-watch-health.sqlite3")
 _TEMPLATES = Environment(
     loader=PackageLoader("scorenow_api_observer.auto_watch", "templates"),
@@ -82,6 +84,27 @@ CREATE TABLE IF NOT EXISTS health_alert (
 CREATE INDEX IF NOT EXISTS health_alert_outage ON health_alert(outage_id);
 CREATE INDEX IF NOT EXISTS pending_health_alert ON health_alert(next_retry_at)
     WHERE sent_at IS NULL AND cancelled_at IS NULL;
+CREATE TABLE IF NOT EXISTS missing_event_alert (
+    event_id TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS event_view_outage (
+    id INTEGER PRIMARY KEY,
+    recovered_at TEXT,
+    legacy_sent INTEGER NOT NULL DEFAULT 0,
+    reconciled INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS open_event_view_outage
+    ON event_view_outage((1)) WHERE recovered_at IS NULL;
+CREATE TABLE IF NOT EXISTS legacy_alert_state (
+    alert_key TEXT PRIMARY KEY,
+    episode TEXT
+);
+CREATE TABLE IF NOT EXISTS match_alert_status (
+    event_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    registered INTEGER NOT NULL
+);
 """
 
 
@@ -201,6 +224,215 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.executescript(_SCHEMA)
         yield db
+
+
+def record_missing_event_alerts(
+    path: Path,
+    *,
+    observed_at: datetime,
+    returned: set[str],
+    missing: dict[str, datetime | None],
+) -> None:
+    with _connect(path) as db, db:
+        db.executemany(
+            "DELETE FROM missing_event_alert WHERE event_id = ?",
+            ((event_id,) for event_id in returned),
+        )
+        games: dict[str, str | None] = {}
+        for event_id, last_success in missing.items():
+            added = db.execute(
+                "INSERT INTO missing_event_alert VALUES (?) ON CONFLICT DO NOTHING",
+                (event_id,),
+            )
+            if added.rowcount:
+                games[event_id] = _timestamp(last_success) if last_success else None
+        if games:
+            key = json.dumps([_timestamp(observed_at), sorted(games)])
+            _enqueue(
+                db,
+                kind="missing_events",
+                outage_id=None,
+                occurred_at=observed_at,
+                data={"games": games},
+                key=f"observation:missing:{key}",
+            )
+
+
+def _legacy_alert_episode(
+    db: sqlite3.Connection, directory: Path, key: str
+) -> str | None:
+    row = db.execute(
+        "SELECT episode FROM legacy_alert_state WHERE alert_key = ?", (key,)
+    ).fetchone()
+    if row is not None:
+        return row["episode"]
+    episode = read_confirmed_alert_episode(key, directory)
+    db.execute("INSERT INTO legacy_alert_state VALUES (?, ?)", (key, episode))
+    return episode
+
+
+def record_observation_alert(
+    path: Path,
+    *,
+    legacy_directory: Path,
+    key: str,
+    kind: str,
+    observed_at: datetime,
+    data: dict[str, object],
+    episode: str | datetime = "sent",
+) -> None:
+    with _connect(path) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        legacy_episode = _legacy_alert_episode(db, legacy_directory, key)
+        if isinstance(episode, datetime):
+            if legacy_episode is not None:
+                try:
+                    legacy_episode = _timestamp(datetime.fromisoformat(legacy_episode))
+                except ValueError:
+                    legacy_episode = None
+            episode = _timestamp(episode)
+        if legacy_episode != episode:
+            _enqueue(
+                db,
+                kind=kind,
+                outage_id=None,
+                occurred_at=observed_at,
+                data=data,
+                key=f"observation:{key}:{episode}",
+            )
+
+
+def record_match_alert_status(
+    path: Path,
+    *,
+    legacy_directory: Path,
+    event_id: str,
+    status: int,
+    observed_at: datetime,
+    alertable: bool,
+) -> None:
+    status_text = str(status)
+    with _connect(path) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        stored = db.execute(
+            "SELECT status, generation, registered FROM match_alert_status WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+        if stored is None:
+            generation = 1
+            registered = (
+                _legacy_alert_episode(db, legacy_directory, f"match:{event_id}:status")
+                == status_text
+            )
+        elif stored["status"] == status_text:
+            if stored["registered"] or not alertable:
+                return
+            generation = stored["generation"]
+            registered = False
+        else:
+            generation = stored["generation"] + 1
+            registered = False
+
+        if alertable and not registered:
+            _enqueue(
+                db,
+                kind="match_status",
+                outage_id=None,
+                occurred_at=observed_at,
+                data={"event_id": event_id, "status": status_text},
+                key=f"observation:match-status:{event_id}:{generation}",
+            )
+            registered = True
+        db.execute(
+            """
+            INSERT INTO match_alert_status VALUES (?, ?, ?, ?)
+            ON CONFLICT (event_id) DO UPDATE SET status = excluded.status,
+                generation = excluded.generation, registered = excluded.registered
+            """,
+            (event_id, status_text, generation, registered),
+        )
+
+
+def record_event_view_health(
+    path: Path,
+    *,
+    legacy_directory: Path,
+    observed_at: datetime,
+    failure: str | None,
+    consecutive_cycles: int,
+) -> None:
+    with _connect(path) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if (
+            _legacy_alert_episode(db, legacy_directory, _REPEATED_FAILURE_LEGACY_KEY)
+            == "sent"
+        ):
+            db.execute(
+                """
+                INSERT INTO event_view_outage (legacy_sent)
+                SELECT 1 WHERE NOT EXISTS (
+                    SELECT 1 FROM event_view_outage WHERE legacy_sent = 1
+                )
+                ON CONFLICT DO NOTHING
+                """
+            )
+        if failure is None:
+            db.execute(
+                "UPDATE event_view_outage SET recovered_at = ? WHERE recovered_at IS NULL",
+                (_timestamp(observed_at),),
+            )
+            return
+        outage = db.execute(
+            """
+            INSERT INTO event_view_outage (recovered_at) VALUES (NULL)
+            ON CONFLICT DO NOTHING RETURNING id
+            """
+        ).fetchone()
+        if outage is not None:
+            _enqueue(
+                db,
+                kind="event_view_failures",
+                outage_id=None,
+                occurred_at=observed_at,
+                data={
+                    "endpoint": EVENT_VIEW_ENDPOINT,
+                    "failure": failure,
+                    "consecutive_cycles": consecutive_cycles,
+                },
+                key=f"observation:event-view-failures:{outage['id']}",
+            )
+
+
+def _reconcile_event_view_recoveries(db: sqlite3.Connection) -> None:
+    """발송 확인과 복구 기록을 함께 보고 같은 장애의 복구를 처리합니다."""
+    outages = db.execute(
+        """
+        SELECT outage.id, outage.recovered_at, outage.legacy_sent,
+               warning.id AS warning_id, warning.sent_at
+        FROM event_view_outage AS outage
+        LEFT JOIN health_alert AS warning
+          ON warning.alert_key = 'observation:event-view-failures:' || outage.id
+        WHERE outage.recovered_at IS NOT NULL AND outage.reconciled = 0
+        """
+    ).fetchall()
+    for outage in outages:
+        if outage["sent_at"] is None and not outage["legacy_sent"]:
+            db.execute(
+                "UPDATE health_alert SET cancelled_at = ? WHERE id = ?",
+                (outage["recovered_at"], outage["warning_id"]),
+            )
+        else:
+            _enqueue(
+                db,
+                kind="event_view_recovered",
+                outage_id=None,
+                occurred_at=datetime.fromisoformat(outage["recovered_at"]),
+                data={"endpoint": EVENT_VIEW_ENDPOINT},
+                key=f"observation:event-view-recovered:{outage['id']}",
+            )
+        db.execute(
+            "UPDATE event_view_outage SET reconciled = 1 WHERE id = ?", (outage["id"],)
+        )
 
 
 def observe_service_health(
@@ -478,7 +710,7 @@ def _enqueue(
     kind: str,
     outage_id: int | None,
     occurred_at: datetime,
-    data: dict[str, str | int | None],
+    data: dict[str, object],
     key: str,
 ) -> None:
     db.execute(
@@ -491,10 +723,17 @@ def _enqueue(
 
 
 def send_service_health_alerts(
-    path: Path, *, sender: DiscordSender, clock: Callable[[], datetime]
+    path: Path,
+    *,
+    sender: DiscordSender,
+    clock: Callable[[], datetime],
+    report_failure: Callable[[], None],
 ) -> int:
     """발송 잠금을 잡은 점검에서만 호출하며, 전송 전후의 DB 쓰기를 분리합니다."""
     with _connect(path) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            _reconcile_event_view_recoveries(db)
         pending = db.execute(
             """
             SELECT id, kind, occurred_at, data FROM health_alert
@@ -506,12 +745,30 @@ def send_service_health_alerts(
         ).fetchall()
         sent_count = 0
         for alert in pending:
-            message = _TEMPLATES.get_template(f"{alert['kind']}.jinja").render(
-                occurred_at=alert_time(datetime.fromisoformat(alert["occurred_at"])),
-                **json.loads(alert["data"]),
-            )
-            title, description = message.split("\n", 1)
-            message_id = sender(title, description.rstrip())
+            is_event_view_warning = alert["kind"] == "event_view_failures"
+            if is_event_view_warning:
+                # 앞선 메시지를 보내는 동안 이 장애의 복구가 기록됐을 수 있습니다.
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    _reconcile_event_view_recoveries(db)
+                    cancelled = db.execute(
+                        "SELECT cancelled_at FROM health_alert WHERE id = ?",
+                        (alert["id"],),
+                    ).fetchone()["cancelled_at"]
+                if cancelled is not None:
+                    continue
+            try:
+                message = _TEMPLATES.get_template(f"{alert['kind']}.jinja").render(
+                    occurred_at=alert_time(
+                        datetime.fromisoformat(alert["occurred_at"])
+                    ),
+                    **json.loads(alert["data"]),
+                )
+                title, description = message.split("\n", 1)
+                message_id = sender(title, description.rstrip())
+            except Exception:  # noqa: BLE001 - 한 메시지의 오류가 다른 발송을 막지 않도록 합니다.
+                report_failure()
+                message_id = None
             finished_at = clock()
             sent_at = _timestamp(finished_at) if message_id is not None else None
             retry_at = (
@@ -533,5 +790,7 @@ def send_service_health_alerts(
                         alert["id"],
                     ),
                 )
+                if is_event_view_warning:
+                    _reconcile_event_view_recoveries(db)
             sent_count += message_id is not None
         return sent_count
