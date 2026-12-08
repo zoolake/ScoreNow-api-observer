@@ -13,6 +13,18 @@ ALERT_STATE_DIRECTORY = Path("data/state/discord-alerts")
 logger = logging.getLogger(__name__)
 
 
+def _alert_state_path(key: str, directory: Path) -> Path:
+    return directory / f"{sha256(key.encode()).hexdigest()}.txt"
+
+
+def read_confirmed_alert_episode(key: str, directory: Path) -> str | None:
+    """이전 발송 기록에서 확인된 알림의 상태를 읽습니다."""
+    try:
+        return _alert_state_path(key, directory).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+
+
 class DiscordAlertState:
     """확인된 디스코드 알림을 키별로 기록합니다."""
 
@@ -31,7 +43,7 @@ class DiscordAlertState:
         can_replace: Callable[[str | None], bool] | None = None,
     ) -> bool:
         """새 상황을 알립니다. episode=None은 확인된 알림의 복구를 뜻합니다."""
-        path = self.directory / f"{sha256(key.encode()).hexdigest()}.txt"
+        path = _alert_state_path(key, self.directory)
         attempted = False
         confirmed = False
 
@@ -50,10 +62,7 @@ class DiscordAlertState:
 
         try:
             with lock_operations_file(path.with_suffix(".lock")):
-                try:
-                    previous = path.read_text(encoding="utf-8").strip()
-                except FileNotFoundError:
-                    previous = None
+                previous = read_confirmed_alert_episode(key, self.directory)
                 if key in self._unsaved:
                     previous = self._unsaved[key]
                     if previous is None:
@@ -74,7 +83,7 @@ class DiscordAlertState:
         return confirmed
 
     def clear(self, key: str) -> None:
-        path = self.directory / f"{sha256(key.encode()).hexdigest()}.txt"
+        path = _alert_state_path(key, self.directory)
         if key not in self._unsaved and not path.exists():
             return
         self._unsaved[key] = None

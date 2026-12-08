@@ -6,7 +6,6 @@ from pathlib import Path
 
 from jinja2 import TemplateError
 
-from scorenow_api_observer.auto_watch.alerts import alert_time
 from scorenow_api_observer.auto_watch.config import (
     AUTO_WATCH_CONFIG_PATH,
     AutoWatchRequestLimits,
@@ -26,6 +25,7 @@ from scorenow_api_observer.auto_watch.status import (
     ApiRequestRecord,
     Sport,
     StatusReadFailure,
+    alert_time,
     current_hour_window,
     latest_valid_rate_limit_records,
     load_request_records,
@@ -159,8 +159,21 @@ def _check_service_health(
                     "Auto-watch 서비스 상태를 저장하지 못했습니다.",
                 )
             )
+
+    def report_delivery_failure() -> None:
+        failures.append(
+            StatusReadFailure(
+                "운영 알림",
+                health_db_path,
+                "운영 알림 메시지를 만들거나 보내지 못했습니다.",
+            )
+        )
+
     return send_service_health_alerts(
-        health_db_path, sender=delivery.sender, clock=clock
+        health_db_path,
+        sender=delivery.sender,
+        clock=clock,
+        report_failure=report_delivery_failure,
     )
 
 

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -196,6 +197,8 @@ def test_collection_alerts_and_scheduled_daily_report_share_local_records(
 ) -> None:
     configured_policies = Path("config/auto_watch.yaml").read_text(encoding="utf-8")
     now = datetime(2026, 11, 19, 4, 15, tzinfo=UTC)
+    api_token = "test-token"
+    webhook_secret = "test-observation-webhook-secret"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_utc_now", lambda: now)
     monkeypatch.setattr(cli, "Settings", _FakeSettings)
@@ -240,7 +243,7 @@ def test_collection_alerts_and_scheduled_daily_report_share_local_records(
         (request_path,) = Path("data/metrics/bets-api-requests").rglob("*.json")
         record = BetsApiRequestRecord.model_validate_json(request_path.read_bytes())
         assert record.outcome == "started"
-        assert "test-token" not in request_path.read_text(encoding="utf-8")
+        assert api_token not in request_path.read_text(encoding="utf-8")
         return _response(
             endpoint="/v1/event/view",
             body={
@@ -256,38 +259,65 @@ def test_collection_alerts_and_scheduled_daily_report_share_local_records(
         return httpx.Response(200, json={"id": str(len(messages))})
 
     webhook = DiscordWebhook(
-        SecretStr("https://discord.example/api/webhooks/123/private"),
+        SecretStr(f"https://discord.example/api/webhooks/123/{webhook_secret}"),
         httpx.MockTransport(transport),
     )
-    monkeypatch.setattr(cli, "load_discord_webhook", lambda: webhook)
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    monkeypatch.setattr(
+        cli,
+        "load_discord_webhook",
+        lambda: pytest.fail("수집 명령에서 웹훅을 읽었습니다."),
+    )
     monkeypatch.setattr(event_view_collector, "get_event_view", get_event_view)
     runner = CliRunner()
 
     result = runner.invoke(cli.app, ["auto-watch", "--max-cycles", "1"])
     assert result.exit_code == 0, result.output
-    assert len(messages) == 1
-    assert "연장 후반" in messages[0].content.decode()
+    outputs = [result.output]
+    assert messages == []
+    with sqlite3.connect("data/state/operations/auto-watch-health.sqlite3") as db:
+        assert db.execute("SELECT kind, sent_at FROM health_alert").fetchall() == [
+            ("football_period", None)
+        ]
     (request_path,) = Path("data/metrics/bets-api-requests").rglob("*.json")
     record = BetsApiRequestRecord.model_validate_json(request_path.read_bytes())
     assert record.outcome == "completed"
     assert record.requested_at == now
 
-    systemd_state.write_text("LoadState=loaded\nActiveState=inactive\n")
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=failed\nInvocationID={'a' * 32}\n"
+        "ExecMainCode=1\nExecMainStatus=1\n"
+        "ExecMainExitTimestamp=Thu 2026-11-19 04:15:00 UTC\n"
+        f"Result={api_token} {webhook_secret}\n"
+    )
+    monkeypatch.setattr(cli, "load_discord_webhook", lambda: webhook)
     result = runner.invoke(cli.app, ["check-operations-alerts"])
     assert result.exit_code == 0, result.output
-    assert len(messages) == 3
-    assert "축구 API 요청 한도 주의" in messages[1].content.decode()
-    assert "축구 API 요청 한도 위험" in messages[2].content.decode()
+    outputs.append(result.output)
+    assert len(messages) == 4
+    assert "연장 후반" in messages[0].content.decode()
+    assert "Auto-watch 수집 중단" in messages[1].content.decode()
+    assert "축구 API 요청 한도 주의" in messages[2].content.decode()
+    assert "축구 API 요청 한도 위험" in messages[3].content.decode()
 
     now = datetime(2026, 11, 20, 0, tzinfo=UTC)
     result = runner.invoke(cli.app, ["publish-daily-report"])
     assert result.exit_code == 0, result.output
-    assert len(messages) == 4
+    outputs.append(result.output)
+    assert len(messages) == 5
     path = Path("reports/daily-operations/2026-11-19.md")
     assert path.read_bytes() in messages[-1].content
     assert "Event View 1회" in path.read_text(encoding="utf-8")
-    assert "test-token" not in path.read_text(encoding="utf-8")
     assert bets_calls == 1
+    for secret in (api_token, webhook_secret):
+        assert all(secret not in output for output in outputs)
+        assert all(secret.encode() not in message.content for message in messages)
+        assert secret.encode() not in path.read_bytes()
+        assert all(
+            secret.encode() not in file.read_bytes()
+            for file in Path("data").rglob("*")
+            if file.is_file()
+        )
 
 
 def test_operations_sends_outage_reminders_and_recovery_without_secrets(

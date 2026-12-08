@@ -1,18 +1,25 @@
+import logging
+import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from scorenow_api_observer.auto_watch.models import AutoWatchActiveEvent
-from scorenow_api_observer.auto_watch.status import KST
-from scorenow_api_observer.discord_alert_state import DiscordAlertState
+from scorenow_api_observer.auto_watch.service_health import (
+    record_match_alert_status,
+    record_observation_alert,
+)
 from scorenow_api_observer.event_view.watching import normalize_time_status
 
 UNSCHEDULED_STATUS_PERIOD = timedelta(minutes=30)
-FOOTBALL_PERIODS = {2: "연장 전반", 3: "연장 후반", 4: "승부차기"}
+logger = logging.getLogger(__name__)
 
 
 class MatchAlerts:
-    def __init__(self, delivery: DiscordAlertState):
-        self.delivery = delivery
+    def __init__(self, db_path: Path, legacy_directory: Path):
+        self.db_path = db_path
+        self.legacy_directory = legacy_directory
         self._last_status: dict[str, int] = {}
+        self._recorded_status: dict[str, tuple[int, bool]] = {}
         self._unscheduled: dict[str, tuple[datetime, int]] = {}
 
     def keep_active(self, event_ids: set[str]) -> None:
@@ -26,6 +33,11 @@ class MatchAlerts:
             for event_id, observation in self._unscheduled.items()
             if event_id in event_ids
         }
+        self._recorded_status = {
+            event_id: state
+            for event_id, state in self._recorded_status.items()
+            if event_id in event_ids
+        }
 
     def observe(
         self,
@@ -37,29 +49,30 @@ class MatchAlerts:
     ) -> None:
         status = normalize_time_status(data.get("time_status"))
         prefix = f"match:{event.event_id}"
-        summary = f"- 경기 {event.event_id}\n- 관측 시각 {observed_at.astimezone(KST):%Y-%m-%d %H:%M:%S} KST"
 
         if status != 2:
             self._unscheduled.pop(event.event_id, None)
         if status is not None:
-            self._observe_status(event, status, observed_at, cycle, prefix, summary)
+            self._observe_status(event, status, observed_at, cycle, prefix)
 
         if event.sport_code == "football":
             period = normalize_time_status(_object_field(data.get("timer"), "md"))
-            if period is not None and period in FOOTBALL_PERIODS:
+            if period in (2, 3, 4):
                 kind = "penalties" if period == 4 else "extra-time"
-                self.delivery.notify(
+                self._register(
                     f"{prefix}:{kind}",
-                    f"ℹ️ 축구 {FOOTBALL_PERIODS[period]} 최초 관측",
-                    f"{summary}\n- timer.md={period}",
+                    "football_period",
+                    observed_at,
+                    {"event_id": event.event_id, "period": period},
                 )
         if event.sport_code == "baseball" and status == 1:
             inning = _first_extra_inning(data)
             if inning is not None:
-                self.delivery.notify(
+                self._register(
                     f"{prefix}:extra-innings",
-                    "ℹ️ 야구 연장 이닝 최초 관측",
-                    f"{summary}\n- {inning}회 점수 확인",
+                    "baseball_extra_innings",
+                    observed_at,
+                    {"event_id": event.event_id, "inning": inning},
                 )
 
     def _observe_status(
@@ -69,51 +82,70 @@ class MatchAlerts:
         observed_at: datetime,
         cycle: int,
         prefix: str,
-        summary: str,
     ) -> None:
         previous = self._last_status.get(event.event_id)
         self._last_status[event.event_id] = status
-        status_key = f"{prefix}:status"
-        if status in (0, 1, 3):
-            if previous != status and (previous is None or previous not in (0, 1, 3)):
-                self.delivery.clear(status_key)
-        elif status == 2:
+        alertable = status not in (0, 1, 3)
+        if status == 2:
             start, previous_cycle = self._unscheduled.get(
                 event.event_id, (observed_at, cycle)
             )
-            if previous not in (None, 2):
-                self.delivery.clear(status_key)
             if previous_cycle < cycle - 1:
                 start = observed_at
             self._unscheduled[event.event_id] = (start, cycle)
-            if (
+            alertable = (
                 observed_at - max(start, event.scheduled_at_utc)
                 >= UNSCHEDULED_STATUS_PERIOD
-            ):
-                self.delivery.notify(
-                    status_key,
-                    "⚠️ 경기 시간 미정 상태 지속",
-                    f"{summary}\n- time_status=2 · 예정 시각 이후 30분 이상",
-                    episode="2",
-                )
-        else:
-            self.delivery.notify(
-                status_key,
-                "⚠️ 특이 경기 상태 관측",
-                f"{summary}\n- time_status={status}",
-                episode=str(status),
             )
+
+        if self._recorded_status.get(event.event_id) != (status, alertable):
+            try:
+                record_match_alert_status(
+                    self.db_path,
+                    legacy_directory=self.legacy_directory,
+                    event_id=event.event_id,
+                    status=status,
+                    observed_at=observed_at,
+                    alertable=alertable,
+                )
+            except OSError, sqlite3.Error, ValueError:
+                logger.warning("⚠️ 경기 상태 알림을 저장하지 못했습니다.")
+            else:
+                self._recorded_status[event.event_id] = (status, alertable)
 
         if status == 1 and (
             previous == 3 or (previous is None and event.last_time_status == 3)
         ):
             ended_at = event.finished_detected_at or observed_at
-            self.delivery.notify(
+            self._register(
                 f"{prefix}:resumed",
-                "⚠️ 종료 경기에서 경기 중 상태 관측",
-                f"{summary}\n- time_status 3 → 1",
-                episode=ended_at.isoformat(),
+                "match_resumed",
+                observed_at,
+                {"event_id": event.event_id},
+                episode=ended_at,
             )
+
+    def _register(
+        self,
+        key: str,
+        kind: str,
+        observed_at: datetime,
+        data: dict[str, object],
+        *,
+        episode: str | datetime = "sent",
+    ) -> None:
+        try:
+            record_observation_alert(
+                self.db_path,
+                legacy_directory=self.legacy_directory,
+                key=key,
+                kind=kind,
+                observed_at=observed_at,
+                data=data,
+                episode=episode,
+            )
+        except OSError, sqlite3.Error, ValueError:
+            logger.warning("⚠️ 경기 관측 알림을 저장하지 못했습니다.")
 
 
 def _object_field(value: object, key: str) -> object:

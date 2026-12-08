@@ -322,7 +322,9 @@ def test_auto_watch_leaves_known_stop_reason_for_operations_check(
 def test_due_non_finished_event_saves_exception_before_removal(
     monkeypatch,
     tmp_path: Path,
+    systemd_state,
 ) -> None:
+    systemd_state.write_text("LoadState=loaded\nActiveState=inactive\n")
     now = datetime(2026, 11, 17, 1, tzinfo=UTC)
     event = _active_event(event_id="B", sport_code="baseball", now=now)
     event.last_time_status = 10
@@ -346,7 +348,8 @@ def test_due_non_finished_event_saves_exception_before_removal(
         sent.append((title, description))
         return "123"
 
-    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path / "alerts"))
+    db_path = tmp_path / "alerts.sqlite3"
+    alerts = AutoWatchAlerts(db_path=db_path, legacy_directory=tmp_path / "alerts")
     stopped_ids, exception_count, succeeded = cli._process_due_auto_watch_events(
         state=state,
         now=now,
@@ -361,14 +364,28 @@ def test_due_non_finished_event_saves_exception_before_removal(
     assert saved_records[0].stop_time_status == 10
     assert saved_records[0].scheduled_at_kst.utcoffset() == timedelta(hours=9)
     assert state.active_events == []
+    assert sent == []
+    alerts.exception_saved(saved_records[0])
+    result = cli.check_operations_alerts(
+        now=now,
+        delivery=DiscordAlertState(send, tmp_path / "alerts"),
+        health_db_path=db_path,
+        request_base_directory=tmp_path / "requests",
+        legacy_base_directory=tmp_path / "legacy",
+    )
+    assert result.sent_count == 1
     assert len(sent) == 1
+    assert "경기 B" in sent[0][1]
     assert "time_status=10" in sent[0][1]
+    assert "2026-11-17 10:00:00 KST" in sent[0][1]
 
 
 def test_exception_save_failure_keeps_event_with_fixed_stop_time(
     monkeypatch,
     tmp_path: Path,
+    systemd_state,
 ) -> None:
+    systemd_state.write_text("LoadState=loaded\nActiveState=inactive\n")
     now = datetime(2026, 11, 17, 1, tzinfo=UTC)
     event = _active_event(event_id="B", sport_code="baseball", now=now)
     event.last_time_status = 4
@@ -386,7 +403,8 @@ def test_exception_save_failure_keeps_event_with_fixed_stop_time(
     def send(title, description, **kwargs):
         raise AssertionError("예외 저장 실패는 경기 예외 종료 알림을 보내면 안 됩니다.")
 
-    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path / "alerts"))
+    db_path = tmp_path / "alerts.sqlite3"
+    alerts = AutoWatchAlerts(db_path=db_path, legacy_directory=tmp_path / "alerts")
     stopped_ids, exception_count, succeeded = cli._process_due_auto_watch_events(
         state=state,
         now=now,
@@ -403,11 +421,22 @@ def test_exception_save_failure_keeps_event_with_fixed_stop_time(
     loaded = state_storage.load_auto_watch_state(tmp_path / "state.json")
     assert loaded is not None
     assert loaded.active_events[0].stop_decided_at == now
+    assert (
+        cli.check_operations_alerts(
+            now=now,
+            delivery=DiscordAlertState(send, tmp_path / "alerts"),
+            health_db_path=db_path,
+            request_base_directory=tmp_path / "requests",
+            legacy_base_directory=tmp_path / "legacy",
+        ).sent_count
+        == 0
+    )
 
 
 def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
     monkeypatch,
     tmp_path,
+    systemd_state,
 ):
     now = datetime(2026, 11, 19, 4, tzinfo=UTC)
     state = AutoWatchState(
@@ -419,8 +448,8 @@ def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
     )
     _patch_storage(monkeypatch, tmp_path)
     monkeypatch.setattr(cli, "_refresh_auto_watch_candidates", lambda **kwargs: [])
-    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(cli, "_utc_now", lambda: now)
+    systemd_state.write_text("LoadState=loaded\nActiveState=inactive\n")
     captures = 0
     messages = []
 
@@ -448,8 +477,25 @@ def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
         httpx.MockTransport(transport),
     )
     alerts = AutoWatchAlerts(
-        DiscordAlertState(webhook.send, tmp_path / "alerts"),
+        db_path=tmp_path / "alerts.sqlite3",
+        legacy_directory=tmp_path / "alerts",
     )
+
+    def check():
+        cli.check_operations_alerts(
+            now=now,
+            delivery=DiscordAlertState(webhook.send, tmp_path / "alerts"),
+            health_db_path=tmp_path / "alerts.sqlite3",
+            request_base_directory=tmp_path / "requests",
+            legacy_base_directory=tmp_path / "legacy",
+        )
+
+    def wait_for_next_cycle(_seconds):
+        nonlocal now
+        check()
+        now += timedelta(minutes=1)
+
+    monkeypatch.setattr(cli.time, "sleep", wait_for_next_cycle)
     monkeypatch.setattr(cli, "capture_event_view", capture_event_view)
     assert cli._run_auto_watch(
         settings=cast(Settings, _FakeSettings()),
@@ -461,10 +507,11 @@ def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
         auto_watch_config=load_auto_watch_config(),
         alerts=alerts,
     )
+    check()
     assert captures == 12
     assert [capture for capture, _ in messages] == [6, 8, 10]
     assert "3주기" in messages[0][1]
-    assert "4주기" in messages[1][1]
+    assert messages[1][1] == messages[0][1]
     assert "수집 복구" in messages[2][1]
 
 
