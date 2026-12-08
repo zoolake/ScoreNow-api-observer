@@ -20,3 +20,6 @@ request_limits:
   baseball_per_hour: 3600
   warning_percent: 80
   danger_percent: 90
+
+service_health:
+  reminder_interval_minutes: 30

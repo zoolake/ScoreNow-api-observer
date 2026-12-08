@@ -19,7 +19,6 @@ NON_RETRYABLE_AUTO_WATCH_STATUS_CODES = frozenset({401, 402, 403, 429})
 CONSECUTIVE_FAILURE_CYCLES = 3
 CONSECUTIVE_MISSING_CYCLES = 3
 MISSING_EVENTS_PER_RESPONSE = 2
-PROCESS_INTERRUPTION_KEY = "auto-watch:interruption"
 
 
 def alert_time(when: datetime) -> str:
@@ -35,21 +34,12 @@ class MissingEvent:
 
 
 class AutoWatchAlerts:
-    def __init__(self, delivery: DiscordAlertState, *, started_at: datetime):
+    def __init__(self, delivery: DiscordAlertState):
         self.delivery = delivery
         self.matches = MatchAlerts(delivery)
-        self.started_at = started_at
         self._failure_cycles = 0
         self._missing: dict[str, MissingEvent] = {}
         self._last_success: dict[str, datetime] = {}
-
-    def stopped(self, reason: str, *, now: datetime) -> None:
-        self.delivery.notify(
-            PROCESS_INTERRUPTION_KEY,
-            "❌ Auto-watch 수집 중단",
-            f"- 발생 시각 {alert_time(now)}\n- 중단 사유 {reason}",
-            episode=self.started_at.isoformat(),
-        )
 
     def finish_cycle(
         self,
@@ -87,12 +77,6 @@ class AutoWatchAlerts:
                 "auto-watch:event-view-failures",
                 "ℹ️ Event View 수집 복구",
                 f"- 정상 수집 확인 {alert_time(now)}\n- 엔드포인트 {EVENT_VIEW_ENDPOINT}",
-                episode=None,
-            )
-            self.delivery.notify(
-                PROCESS_INTERRUPTION_KEY,
-                "ℹ️ Auto-watch 수집 복구",
-                f"- 정상 수집 확인 {alert_time(now)}",
                 episode=None,
             )
 

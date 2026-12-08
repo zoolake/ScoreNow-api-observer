@@ -257,57 +257,66 @@ def test_auto_watch_detects_new_events_while_running_and_counts_mixed_request(
     assert [event.event_id for event in state.active_events] == ["B", "F"]
 
 
-def test_auto_watch_stops_without_retrying_rate_limit_response(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    now = datetime(2026, 11, 13, 1, tzinfo=UTC)
-    state = AutoWatchState(
-        updated_at=now,
-        active_events=[_active_event(event_id="B", sport_code="baseball", now=now)],
-    )
-    capture_count = 0
-
-    def capture_event_view(**_kwargs):
-        nonlocal capture_count
-        capture_count += 1
-        return _capture_result(429, now)
-
-    _patch_storage(monkeypatch, tmp_path)
-    monkeypatch.setattr(cli, "_refresh_auto_watch_candidates", lambda **_kwargs: [])
-    monkeypatch.setattr(cli, "capture_event_view", capture_event_view)
+@pytest.mark.parametrize("startup_failure", [False, True])
+def test_auto_watch_leaves_known_stop_reason_for_operations_check(
+    monkeypatch, tmp_path, systemd_state, startup_failure
+):
+    now = datetime(2026, 11, 19, 4, tzinfo=UTC)
+    config = Path("config/auto_watch.yaml").read_text()
+    monkeypatch.chdir(tmp_path)
+    Path("config").mkdir()
+    Path("config/auto_watch.yaml").write_text(config)
+    monkeypatch.setenv("INVOCATION_ID", "a" * 32)
+    monkeypatch.setattr(cli, "Settings", _FakeSettings)
     monkeypatch.setattr(cli, "_utc_now", lambda: now)
     monkeypatch.setattr(
-        cli.time,
-        "sleep",
-        lambda _seconds: (_ for _ in ()).throw(AssertionError("재시도하면 안 됩니다.")),
+        cli,
+        "load_upcoming_targets",
+        lambda: (
+            []
+            if startup_failure
+            else [UpcomingTarget("1", "football", "94", "premier-league", True)]
+        ),
     )
+    monkeypatch.setattr(cli, "_refresh_auto_watch_candidates", lambda **kwargs: [])
+    state_storage.save_auto_watch_state(
+        AutoWatchState(
+            updated_at=now,
+            active_events=[_active_event(event_id="B", sport_code="baseball", now=now)],
+        )
+    )
+    captures = []
 
-    sent = []
+    def capture_event_view(**kwargs):
+        captures.append(kwargs)
+        return _capture_result(429, now)
+
+    monkeypatch.setattr(cli, "capture_event_view", capture_event_view)
+    messages = []
 
     def send(title, description, **kwargs):
-        sent.append((title, description))
+        messages.append((title, description))
         return "123"
 
-    alerts = AutoWatchAlerts(
-        DiscordAlertState(send, tmp_path / "alerts"), started_at=now
-    )
-    completed = cli._run_auto_watch(
-        settings=cast(Settings, _FakeSettings()),
-        state=state,
-        within_minutes=10,
-        interval_seconds=1,
-        candidate_check_interval_seconds=300,
-        max_cycles=None,
-        auto_watch_config=load_auto_watch_config(),
-        alerts=alerts,
-    )
+    monkeypatch.setattr(cli, "load_discord_webhook", lambda: SimpleNamespace(send=send))
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["auto-watch", "--max-cycles", "2"])
+    assert result.exit_code == (2 if startup_failure else 1), result.output
+    assert len(captures) == (0 if startup_failure else 1)
+    assert not messages
 
-    assert not completed
-    assert capture_count == 1
-    assert len(sent) == 1
-    assert "수집 중단" in sent[0][0]
-    assert "/v1/event/view HTTP 429" in sent[0][1]
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=failed\nInvocationID={'a' * 32}\n"
+        "Result=exit-code\nExecMainExitTimestamp=Thu 2026-11-19 04:00:00 UTC\n"
+    )
+    result = runner.invoke(cli.app, ["check-operations-alerts"])
+    assert result.exit_code == 0, result.output
+    (message,) = messages
+    assert "수집 중단" in message[0]
+    reason = (
+        "자동 수집 대상 리그 없음" if startup_failure else "/v1/event/view HTTP 429"
+    )
+    assert reason in message[1]
 
 
 def test_due_non_finished_event_saves_exception_before_removal(
@@ -337,9 +346,7 @@ def test_due_non_finished_event_saves_exception_before_removal(
         sent.append((title, description))
         return "123"
 
-    alerts = AutoWatchAlerts(
-        DiscordAlertState(send, tmp_path / "alerts"), started_at=now
-    )
+    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path / "alerts"))
     stopped_ids, exception_count, succeeded = cli._process_due_auto_watch_events(
         state=state,
         now=now,
@@ -379,9 +386,7 @@ def test_exception_save_failure_keeps_event_with_fixed_stop_time(
     def send(title, description, **kwargs):
         raise AssertionError("예외 저장 실패는 경기 예외 종료 알림을 보내면 안 됩니다.")
 
-    alerts = AutoWatchAlerts(
-        DiscordAlertState(send, tmp_path / "alerts"), started_at=now
-    )
+    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path / "alerts"))
     stopped_ids, exception_count, succeeded = cli._process_due_auto_watch_events(
         state=state,
         now=now,
@@ -444,7 +449,6 @@ def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
     )
     alerts = AutoWatchAlerts(
         DiscordAlertState(webhook.send, tmp_path / "alerts"),
-        started_at=now,
     )
     monkeypatch.setattr(cli, "capture_event_view", capture_event_view)
     assert cli._run_auto_watch(
@@ -462,3 +466,82 @@ def test_auto_watch_alert_counts_failed_cycles_and_recovers_after_webhook_error(
     assert "3주기" in messages[0][1]
     assert "4주기" in messages[1][1]
     assert "수집 복구" in messages[2][1]
+
+
+def test_operations_sends_recovery_after_current_invocation_collects_successfully(
+    monkeypatch, tmp_path, systemd_state
+):
+    now = datetime(2026, 11, 19, 4, tzinfo=UTC)
+    config = Path("config/auto_watch.yaml").read_text()
+    monkeypatch.chdir(tmp_path)
+    Path("config").mkdir()
+    Path("config/auto_watch.yaml").write_text(config)
+    monkeypatch.setattr(cli, "Settings", _FakeSettings)
+    monkeypatch.setattr(cli, "_utc_now", lambda: now)
+    monkeypatch.setattr(
+        cli,
+        "load_upcoming_targets",
+        lambda: [UpcomingTarget("1", "football", "94", "premier-league", True)],
+    )
+    monkeypatch.setattr(cli, "_refresh_auto_watch_candidates", lambda **kwargs: [])
+
+    def capture_event_view(**kwargs):
+        result = _capture_result(200, now)
+        result.metadata.http_status_code = 200
+        result.metadata.returned_event_ids = kwargs["requested_event_ids"]
+        result.metadata.response_issues = []
+        return result
+
+    monkeypatch.setattr(cli, "capture_event_view", capture_event_view)
+    messages = []
+
+    def send(title, description, **kwargs):
+        messages.append(title)
+        return "123"
+
+    monkeypatch.setattr(cli, "load_discord_webhook", lambda: SimpleNamespace(send=send))
+    runner = CliRunner()
+
+    def check():
+        result = runner.invoke(cli.app, ["check-operations-alerts"])
+        assert result.exit_code == 0, result.output
+
+    def collect(invocation_id, *, has_games):
+        monkeypatch.setenv("INVOCATION_ID", invocation_id)
+        events = (
+            [_active_event(event_id="A", sport_code="football", now=now)]
+            if has_games
+            else []
+        )
+        state_storage.save_auto_watch_state(
+            AutoWatchState(updated_at=now, active_events=events)
+        )
+        result = runner.invoke(cli.app, ["auto-watch", "--max-cycles", "1"])
+        assert result.exit_code == 0, result.output
+
+    failing, current, previous = ("a" * 32, "b" * 32, "c" * 32)
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=failed\nInvocationID={failing}\n"
+        "Result=exit-code\nExecMainExitTimestamp=Thu 2026-11-19 04:00:00 UTC\n"
+    )
+    check()
+    assert messages == ["❌ Auto-watch 수집 중단"]
+
+    now += timedelta(minutes=1)
+    collect(previous, has_games=True)
+    collect(current, has_games=False)
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=active\nSubState=running\nInvocationID={current}\n"
+    )
+    check()
+    assert messages == ["❌ Auto-watch 수집 중단"]
+
+    DiscordAlertState(lambda title, description, **kwargs: "456").notify(
+        "auto-watch:interruption", "이전 버전 중단 알림", ""
+    )
+    now += timedelta(minutes=1)
+    collect(current, has_games=True)
+    assert messages == ["❌ Auto-watch 수집 중단"]
+    check()
+    check()
+    assert messages == ["❌ Auto-watch 수집 중단", "ℹ️ Auto-watch 수집 복구"]

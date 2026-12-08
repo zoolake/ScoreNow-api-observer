@@ -86,6 +86,14 @@ class AutoWatchRequestLimits(BaseModel):
         return self
 
 
+class AutoWatchServiceHealth(BaseModel):
+    """수집 중단 지속 알림의 발송 기준입니다."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    reminder_interval_minutes: int = Field(default=30, gt=0)
+
+
 class AutoWatchConfig(BaseModel):
     """Auto-watch의 time_status별 관찰·종료 정책입니다."""
 
@@ -94,6 +102,9 @@ class AutoWatchConfig(BaseModel):
     status_policies: AutoWatchStatusPolicies
     ended: EndedStatusPolicy
     request_limits: AutoWatchRequestLimits
+    service_health: AutoWatchServiceHealth = Field(
+        default_factory=AutoWatchServiceHealth
+    )
 
     @model_validator(mode="after")
     def validate_status_groups(self) -> Self:

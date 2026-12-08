@@ -464,8 +464,6 @@ uv run observer auto-watch \
 - `.lock` 파일은 실행이 끝나도 삭제하지 않습니다. 실행 여부는 파일의 존재가 아니라
   macOS·Linux 운영체제가 관리하는 잠금으로 판단합니다. 비정상 종료 시에도 운영체제가
   잠금을 해제하므로 남아 있는 파일을 수동으로 삭제할 필요가 없습니다.
-- 1단계에는 클라우드 배포, 자동 보고서 생성, 알림, Replay·Mock API 서버가 포함되지
-  않습니다.
 - 잠금은 같은 프로젝트·데이터 디렉터리를 사용하는 macOS 또는 Linux 프로세스 사이에
   적용됩니다. 서로 다른 VM이나 별도 데이터 디렉터리를 함께 막는 분산 잠금은 아닙니다.
 
@@ -481,8 +479,8 @@ uv run observer auto-watch \
   아니라면 사람이 직접 수정하지 않습니다.
 - `config/auto_watch.yaml`은 **사람이 정하는 운영 규칙**입니다. 어떤 `time_status`를
   같은 그룹으로 볼지, 각 상태를 얼마나 더 관찰할지, Soccer·Baseball의 시간당 요청
-  한도와 경고 기준을 담습니다. 코드 수정 없이 운영 기준을 조정하기 위해 분리했으며
-  Git에 포함합니다. 변경 내용은 `auto-watch`를 다시 시작할 때 적용됩니다.
+  한도와 경고 기준, 수집 중단 지속 알림 간격을 담습니다. 수집 정책은
+  `auto-watch`를 다시 시작할 때, 운영 알림 설정은 다음 점검부터 적용됩니다.
 
 간단히 말하면 `state.json`은 “지금 어디까지 진행했는가”, `auto_watch.yaml`은 “어떤
 규칙으로 진행할 것인가”를 저장합니다.
@@ -564,10 +562,17 @@ API 호출을 하지 않습니다.
 
 ### `observer check-operations-alerts`
 
-Auto-watch의 마지막 처리 시각과 현재 정각 구간의 축구·야구 요청량을 로컬 기록으로
-점검합니다. `DISCORD_WEBHOOK_URL`을 운영 환경에 설정하면 기준에 도달했을 때
-디스코드로 알립니다. 기본값과 예약 점검 방법은
-[systemd 운영 문서](deploy/systemd/README.md)에 있습니다.
+운영 타이머는 매분 Auto-watch의 systemd 상태, 현재 실행의 Heartbeat, 축구·야구의
+정각 구간 요청량을 확인합니다. `DISCORD_WEBHOOK_URL`을 설정하면 수집 중단,
+처리 지연과 재개, 장애 지속, 정상 수집 복구와 요청 한도 경고를 디스코드로 알립니다.
+수집 복구는 재시작한 실행에서 활성 경기의 정상 Event View 수집 주기가 확인될 때
+알립니다.
+
+지속 알림은 직전 수집 중단 또는 지속 알림의 발송 확인 시각부터 기본 30분마다
+보냅니다. `config/auto_watch.yaml`의 `service_health.reminder_interval_minutes`로
+간격을 조정합니다. 서비스 장애와 발송 대기·확인 상태는
+`data/state/operations/auto-watch-health.sqlite3`에 저장합니다. 예약 점검과 전환
+절차는 [systemd 운영 문서](deploy/systemd/README.md)에 있습니다.
 
 ```bash
 uv run observer check-operations-alerts

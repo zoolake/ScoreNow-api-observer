@@ -1,22 +1,26 @@
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scorenow_api_observer.auto_watch.alerts import (
-    NON_RETRYABLE_AUTO_WATCH_STATUS_CODES,
-    PROCESS_INTERRUPTION_KEY,
-    alert_time,
-)
+from jinja2 import TemplateError
+
+from scorenow_api_observer.auto_watch.alerts import alert_time
 from scorenow_api_observer.auto_watch.config import (
     AUTO_WATCH_CONFIG_PATH,
     AutoWatchRequestLimits,
+    AutoWatchServiceHealth,
     load_auto_watch_config,
 )
 from scorenow_api_observer.auto_watch.heartbeat import (
     AUTO_WATCH_HEARTBEAT_PATH,
-    AutoWatchHeartbeat,
-    heartbeat_stale_after_seconds,
     load_auto_watch_heartbeat,
+)
+from scorenow_api_observer.auto_watch.service_health import (
+    SERVICE_HEALTH_DB_PATH,
+    observe_service_health,
+    send_service_health_alerts,
 )
 from scorenow_api_observer.auto_watch.status import (
     ApiRequestRecord,
@@ -28,7 +32,10 @@ from scorenow_api_observer.auto_watch.status import (
     request_completion_time,
     sport_request_counts,
 )
-from scorenow_api_observer.bets_api_client import EVENT_VIEW_ENDPOINT
+from scorenow_api_observer.auto_watch.systemd import (
+    AUTO_WATCH_UNIT,
+    read_auto_watch_service,
+)
 from scorenow_api_observer.bets_api_request_log import (
     BETS_API_REQUEST_LOG_DIRECTORY,
     RequestCategory,
@@ -37,6 +44,7 @@ from scorenow_api_observer.discord_alert_state import DiscordAlertState
 from scorenow_api_observer.event_view.request_log import (
     EVENT_VIEW_REQUEST_LOG_DIRECTORY,
 )
+from scorenow_api_observer.operations_storage import lock_operations_file
 
 
 @dataclass(frozen=True)
@@ -49,26 +57,42 @@ def check_operations_alerts(
     *,
     now: datetime,
     delivery: DiscordAlertState,
+    clock: Callable[[], datetime] | None = None,
+    health_db_path: Path = SERVICE_HEALTH_DB_PATH,
     heartbeat_path: Path = AUTO_WATCH_HEARTBEAT_PATH,
     config_path: Path = AUTO_WATCH_CONFIG_PATH,
     request_base_directory: Path = BETS_API_REQUEST_LOG_DIRECTORY,
     legacy_base_directory: Path = EVENT_VIEW_REQUEST_LOG_DIRECTORY,
 ) -> OperationsCheck:
     failures: list[StatusReadFailure] = []
-    sent_count = 0
     try:
-        heartbeat = load_auto_watch_heartbeat(heartbeat_path)
-    except (OSError, ValueError) as error:
-        failures.append(StatusReadFailure("실행 상태", heartbeat_path, str(error)))
-    else:
-        if heartbeat is not None:
-            sent_count += _check_heartbeat(heartbeat, now=now, delivery=delivery)
-
-    try:
-        limits = load_auto_watch_config(config_path).request_limits
+        config = load_auto_watch_config(config_path)
     except (OSError, ValueError) as error:
         failures.append(StatusReadFailure("요청 한도 설정", config_path, str(error)))
-    else:
+        config = None
+    health_config = (
+        config.service_health if config is not None else AutoWatchServiceHealth()
+    )
+    try:
+        with lock_operations_file(health_db_path.with_suffix(".lock")):
+            sent_count = _check_service_health(
+                health_db_path=health_db_path,
+                heartbeat_path=heartbeat_path,
+                delivery=delivery,
+                clock=clock if clock is not None else lambda: now,
+                reminder_interval_minutes=health_config.reminder_interval_minutes,
+                failures=failures,
+            )
+    except OSError, sqlite3.Error, TemplateError, ValueError, KeyError, TypeError:
+        failures.append(
+            StatusReadFailure(
+                "서비스 상태 알림",
+                health_db_path,
+                "Auto-watch 서비스 상태 알림을 처리하지 못했습니다.",
+            )
+        )
+        sent_count = 0
+    if config is not None:
         start, end = current_hour_window(now)
         records = [
             record
@@ -85,55 +109,58 @@ def check_operations_alerts(
             end=end,
             now=now,
             records=records,
-            limits=limits,
+            limits=config.request_limits,
             delivery=delivery,
         )
     return OperationsCheck(sent_count, failures)
 
 
-def _check_heartbeat(
-    heartbeat: AutoWatchHeartbeat, *, now: datetime, delivery: DiscordAlertState
-) -> bool:
-    started = heartbeat.process_started_at.isoformat()
-    stale_episode = f"{started}/stale"
-    last_cycle = f"- 마지막 처리 시각 {alert_time(heartbeat.last_cycle_at)}"
-    if heartbeat.status == "failed":
-        stopped_at = heartbeat.stopped_at or heartbeat.last_cycle_at
-        description = f"{last_cycle}\n- 오류 종료 시각 {alert_time(stopped_at)}"
-        for code in NON_RETRYABLE_AUTO_WATCH_STATUS_CODES:
-            reason = f"{EVENT_VIEW_ENDPOINT} HTTP {code}"
-            if heartbeat.failure_message == reason:
-                description += f"\n- 중단 사유 {reason}"
-                break
-        return delivery.notify(
-            PROCESS_INTERRUPTION_KEY,
-            "❌ Auto-watch 수집 중단",
-            description,
-            episode=started,
-            can_replace=lambda previous: (
-                previous is None or previous.split("/", 1)[0] <= started
-            ),
+def _check_service_health(
+    *,
+    health_db_path: Path,
+    heartbeat_path: Path,
+    delivery: DiscordAlertState,
+    clock: Callable[[], datetime],
+    reminder_interval_minutes: int,
+    failures: list[StatusReadFailure],
+) -> int:
+    try:
+        service = read_auto_watch_service()
+    except ValueError as error:
+        failures.append(
+            StatusReadFailure("systemd 상태", Path(AUTO_WATCH_UNIT), str(error))
         )
-    if heartbeat.status != "running":
-        return False
-
-    age = (now - heartbeat.last_cycle_at).total_seconds()
-    if age > heartbeat_stale_after_seconds(heartbeat.interval_seconds):
-        return delivery.notify(
-            PROCESS_INTERRUPTION_KEY,
-            "⚠️ Auto-watch 처리 지연",
-            f"{last_cycle}\n- 확인 시각 {alert_time(now)}",
-            episode=stale_episode,
-            can_replace=lambda previous: (
-                previous is None or previous.split("/", 1)[0] < started
-            ),
-        )
-    return delivery.notify(
-        PROCESS_INTERRUPTION_KEY,
-        "ℹ️ Auto-watch 처리 재개",
-        last_cycle,
-        episode=None,
-        can_replace=lambda previous: previous == stale_episode,
+    else:
+        heartbeat = None
+        if service.state == "running":
+            try:
+                heartbeat = load_auto_watch_heartbeat(heartbeat_path)
+            except OSError, ValueError:
+                failures.append(
+                    StatusReadFailure(
+                        "서비스 상태 기록",
+                        heartbeat_path,
+                        "Auto-watch 실행 상태 파일을 읽지 못했습니다.",
+                    )
+                )
+        try:
+            observe_service_health(
+                health_db_path,
+                service,
+                heartbeat=heartbeat,
+                now=clock(),
+                reminder_interval_minutes=reminder_interval_minutes,
+            )
+        except OSError, sqlite3.Error, ValueError:
+            failures.append(
+                StatusReadFailure(
+                    "서비스 상태 기록",
+                    health_db_path,
+                    "Auto-watch 서비스 상태를 저장하지 못했습니다.",
+                )
+            )
+    return send_service_health_alerts(
+        health_db_path, sender=delivery.sender, clock=clock
     )
 
 

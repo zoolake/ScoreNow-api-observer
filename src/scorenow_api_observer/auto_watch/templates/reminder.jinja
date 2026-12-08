@@ -1,0 +1,14 @@
+⚠️ Auto-watch 수집 중단 지속
+- 장애 경과 {{ elapsed_minutes }}분
+{% if state == "running" %}
+- 현재 상태 재시작 후 정상 수집 확인 대기
+{% elif state == "failed" %}
+- 현재 상태 오류 종료
+{% else %}
+- 현재 상태 수집 서비스 실행 대기
+{% endif %}
+- 최근 오류 종료 시각 {{ latest_failure_at | local_time }}
+- systemd 종료 결과 {{ result or "미확인" }}{% if exit_code is not none %} · 종료 코드 {{ exit_code }}{% elif signal is not none %} · 종료 신호 {{ signal }}{% endif +%}
+{% if stop_reason %}
+- 중단 사유 {{ stop_reason }}
+{% endif %}
