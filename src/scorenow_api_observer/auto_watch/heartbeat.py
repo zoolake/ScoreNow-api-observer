@@ -16,6 +16,7 @@ class AutoWatchHeartbeat(BaseModel):
     schema_version: Literal[1] = 1
     status: AutoWatchHeartbeatStatus = "running"
     process_id: int = Field(gt=0)
+    invocation_id: str | None = None
     process_started_at: datetime
     last_cycle_at: datetime
     interval_seconds: int = Field(gt=0)
@@ -57,10 +58,12 @@ def new_auto_watch_heartbeat(
     now: datetime,
     interval_seconds: int,
     process_id: int,
+    invocation_id: str | None = None,
 ) -> AutoWatchHeartbeat:
     normalized_now = _as_utc(now)
     return AutoWatchHeartbeat(
         process_id=process_id,
+        invocation_id=invocation_id,
         process_started_at=normalized_now,
         last_cycle_at=normalized_now,
         interval_seconds=interval_seconds,

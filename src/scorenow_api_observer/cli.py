@@ -45,6 +45,12 @@ from scorenow_api_observer.auto_watch.policy import (
     apply_auto_watch_time_status,
     find_due_auto_watch_events,
 )
+from scorenow_api_observer.auto_watch.service_health import (
+    CollectionStop,
+    StopCause,
+    record_collection_stop,
+    record_successful_collection,
+)
 from scorenow_api_observer.auto_watch.state import (
     AUTO_WATCH_STATE_PATH,
     add_auto_watch_candidates,
@@ -58,7 +64,7 @@ from scorenow_api_observer.auto_watch.status import (
     build_auto_watch_status_report,
     render_auto_watch_status,
 )
-from scorenow_api_observer.bets_api_client import EVENT_VIEW_ENDPOINT
+from scorenow_api_observer.auto_watch.systemd import parse_invocation_id
 from scorenow_api_observer.discord_alert_state import DiscordAlertState
 from scorenow_api_observer.discord_webhook import load_discord_webhook
 from scorenow_api_observer.event_odds.collector import (
@@ -916,14 +922,15 @@ def check_operations_alerts_command() -> None:
         return
     result = check_operations_alerts(
         now=_utc_now(),
+        clock=_utc_now,
         delivery=DiscordAlertState(webhook.send),
     )
     typer.echo(f"🔎 운영 점검 완료 · 발송 확인 {result.sent_count}건")
     if result.failures:
-        typer.echo(
-            f"⚠️ 로컬 기록 {len(result.failures)}건을 읽지 못했습니다.",
-            err=True,
-        )
+        for failure in result.failures:
+            if failure.area in {"systemd 상태", "서비스 상태 기록", "서비스 상태 알림"}:
+                typer.echo(f"⚠️ {failure.error_message}", err=True)
+        typer.echo(f"⚠️ 운영 점검 오류 {len(result.failures)}건", err=True)
         raise typer.Exit(code=1)
 
 
@@ -1002,9 +1009,10 @@ def auto_watch(
     """활성화된 리그의 저장된 Upcoming 후보를 지속적으로 자동 수집합니다."""
 
     started_at = _utc_now()
+    invocation_id = parse_invocation_id(os.getenv("INVOCATION_ID", ""))
     webhook = load_discord_webhook()
     alerts = (
-        AutoWatchAlerts(DiscordAlertState(webhook.send), started_at=started_at)
+        AutoWatchAlerts(DiscordAlertState(webhook.send))
         if webhook is not None
         else None
     )
@@ -1015,8 +1023,7 @@ def auto_watch(
         _print_auto_watch_lock_conflict(error)
         raise typer.Exit(code=1) from None
     except OSError as error:
-        if alerts is not None:
-            alerts.stopped("중복 실행 잠금 준비 실패", now=_utc_now())
+        _record_auto_watch_stop(invocation_id, CollectionStop(StopCause.LOCK))
         typer.echo(
             f"Auto-watch 중복 실행 잠금을 준비하지 못했습니다. {error}",
             err=True,
@@ -1030,6 +1037,8 @@ def auto_watch(
             candidate_check_interval_seconds=candidate_check_interval_seconds,
             max_cycles=max_cycles,
             alerts=alerts,
+            invocation_id=invocation_id,
+            started_at=started_at,
         )
     finally:
         process_lock.release()
@@ -1042,6 +1051,8 @@ def _start_auto_watch(
     candidate_check_interval_seconds: int,
     max_cycles: int | None,
     alerts: AutoWatchAlerts | None = None,
+    invocation_id: str | None,
+    started_at: datetime,
 ) -> None:
     """잠금을 획득한 단일 프로세스에서 Auto-watch를 초기화하고 실행합니다."""
 
@@ -1049,30 +1060,30 @@ def _start_auto_watch(
         configured_targets = load_upcoming_targets()
         enabled_targets = select_auto_watch_targets(configured_targets)
     except (OSError, ValueError) as error:
-        if alerts is not None:
-            alerts.stopped("Upcoming 조회 대상 설정 오류", now=_utc_now())
+        _record_auto_watch_stop(
+            invocation_id, CollectionStop(StopCause.UPCOMING_CONFIG)
+        )
         typer.echo(f"Upcoming 조회 대상 설정을 읽지 못했습니다. {error}", err=True)
         raise typer.Exit(code=2) from None
 
     if not enabled_targets:
-        if alerts is not None:
-            alerts.stopped("자동 수집 대상 리그 없음", now=_utc_now())
+        _record_auto_watch_stop(invocation_id, CollectionStop(StopCause.NO_TARGETS))
         typer.echo("auto-watch가 활성화된 리그가 없습니다.", err=True)
         raise typer.Exit(code=2)
 
     try:
         auto_watch_config = load_auto_watch_config()
     except (OSError, InvalidAutoWatchConfigError) as error:
-        if alerts is not None:
-            alerts.stopped("Auto-watch 상태 정책 설정 오류", now=_utc_now())
+        _record_auto_watch_stop(
+            invocation_id, CollectionStop(StopCause.AUTO_WATCH_CONFIG)
+        )
         typer.echo(f"Auto-watch 상태 정책 설정을 읽지 못했습니다. {error}", err=True)
         raise typer.Exit(code=2) from None
 
     try:
         settings = Settings()  # pyright: ignore[reportCallIssue]
     except ValidationError:
-        if alerts is not None:
-            alerts.stopped("BETS API 설정 오류", now=_utc_now())
+        _record_auto_watch_stop(invocation_id, CollectionStop(StopCause.API_SETTINGS))
         typer.echo("API 설정을 읽지 못했습니다.", err=True)
         raise typer.Exit(code=2) from None
 
@@ -1083,24 +1094,25 @@ def _start_auto_watch(
             state = new_auto_watch_state(now=now)
             save_auto_watch_state(state)
     except (OSError, ValueError, ValidationError) as error:
-        if alerts is not None:
-            alerts.stopped("수집 상태 파일 초기화 실패", now=_utc_now())
+        _record_auto_watch_stop(invocation_id, CollectionStop(StopCause.INITIAL_STATE))
         typer.echo(
             f"auto-watch 상태 파일을 읽거나 만들지 못했습니다. {error}", err=True
         )
         raise typer.Exit(code=1) from None
 
     heartbeat = new_auto_watch_heartbeat(
-        now=alerts.started_at if alerts is not None else now,
+        now=started_at,
         interval_seconds=interval_seconds,
         process_id=os.getpid(),
+        invocation_id=invocation_id,
     )
     touch_auto_watch_heartbeat(heartbeat, now=now)
     try:
         save_auto_watch_heartbeat(heartbeat)
     except OSError as error:
-        if alerts is not None:
-            alerts.stopped("실행 상태 파일 저장 실패", now=_utc_now())
+        _record_auto_watch_stop(
+            invocation_id, CollectionStop(StopCause.INITIAL_HEARTBEAT)
+        )
         typer.echo(
             f"Auto-watch 실행 상태 파일을 저장하지 못했습니다. {error}", err=True
         )
@@ -1124,10 +1136,20 @@ def _start_auto_watch(
         max_cycles=max_cycles,
         auto_watch_config=auto_watch_config,
         heartbeat=heartbeat,
+        invocation_id=invocation_id,
         alerts=alerts,
     )
     if not completed:
         raise typer.Exit(code=1)
+
+
+def _record_auto_watch_stop(invocation_id: str | None, stop: CollectionStop) -> None:
+    if invocation_id is None:
+        return
+    try:
+        record_collection_stop(invocation_id, stop)
+    except OSError, sqlite3.Error:
+        typer.echo("⚠️ Auto-watch 중단 사유를 저장하지 못했습니다.", err=True)
 
 
 def _print_auto_watch_lock_conflict(error: AutoWatchAlreadyRunningError) -> None:
@@ -1690,6 +1712,7 @@ def _run_auto_watch(
     max_cycles: int | None,
     auto_watch_config: AutoWatchConfig,
     heartbeat: AutoWatchHeartbeat | None = None,
+    invocation_id: str | None = None,
     alerts: AutoWatchAlerts | None = None,
 ) -> bool:
     """Discovery 재확인, 상태 복구, Event View 수집을 한 루프로 조합합니다."""
@@ -1703,7 +1726,7 @@ def _run_auto_watch(
     }
     next_candidate_check_at: datetime | None = None
     stopped_by_user = False
-    stop_reason: str | None = None
+    stop_reason: CollectionStop | None = None
 
     try:
         while max_cycles is None or cycle_count < max_cycles:
@@ -1719,7 +1742,7 @@ def _run_auto_watch(
                         f"Auto-watch 실행 상태를 갱신하지 못했습니다. {error}",
                         err=True,
                     )
-                    stop_reason = "Heartbeat 저장 실패"
+                    stop_reason = CollectionStop(StopCause.HEARTBEAT)
                     break
 
             if next_candidate_check_at is None or now >= next_candidate_check_at:
@@ -1733,7 +1756,7 @@ def _run_auto_watch(
                     typer.echo(
                         f"자동 수집 후보를 확인하지 못했습니다. {error}", err=True
                     )
-                    stop_reason = "후보 확인 실패"
+                    stop_reason = CollectionStop(StopCause.CANDIDATES)
                     break
 
                 next_candidate_check_at = now + timedelta(
@@ -1747,7 +1770,7 @@ def _run_auto_watch(
                             f"auto-watch 상태를 저장하지 못했습니다. {error}",
                             err=True,
                         )
-                        stop_reason = "상태 저장 실패"
+                        stop_reason = CollectionStop(StopCause.STATE)
                         break
                     typer.echo(
                         "➕ 활성 목록에 추가한 경기 ID: " + ", ".join(added_event_ids)
@@ -1767,7 +1790,7 @@ def _run_auto_watch(
             completed_event_count += len(stopped_event_ids)
             exception_event_count += stopped_exception_count
             if not stop_processing_succeeded:
-                stop_reason = "상태 저장 실패"
+                stop_reason = CollectionStop(StopCause.STATE)
                 break
 
             active_events_by_id = {
@@ -1843,7 +1866,7 @@ def _run_auto_watch(
                                     f"auto-watch 상태를 저장하지 못했습니다. {error}",
                                     err=True,
                                 )
-                                stop_reason = "상태 저장 실패"
+                                stop_reason = CollectionStop(StopCause.STATE)
 
                     if stop_reason is not None:
                         break
@@ -1860,6 +1883,14 @@ def _run_auto_watch(
                     f"[🤖 자동 처리 {cycle_count}번째 주기] "
                     "현재 활성 이벤트가 없습니다."
                 )
+
+            if normal_collection and invocation_id is not None:
+                try:
+                    record_successful_collection(invocation_id, completed_at=_utc_now())
+                except OSError, sqlite3.Error:
+                    typer.echo(
+                        "⚠️ Auto-watch 정상 수집 시각을 저장하지 못했습니다.", err=True
+                    )
 
             if alerts is not None:
                 alerts.finish_cycle(
@@ -1884,25 +1915,22 @@ def _run_auto_watch(
         active_event_count=len(state.active_events),
         request_counts=request_counts,
     )
-    if stop_reason is not None and alerts is not None:
-        alerts.stopped(stop_reason, now=_utc_now())
     if heartbeat is not None:
         finish_auto_watch_heartbeat(
             heartbeat,
             now=_utc_now(),
             failed=stop_reason is not None,
-            failure_message=stop_reason,
+            failure_message=stop_reason.label if stop_reason is not None else None,
         )
         try:
             save_auto_watch_heartbeat(heartbeat)
         except OSError as error:
             typer.echo(f"Auto-watch 종료 상태를 저장하지 못했습니다. {error}", err=True)
             if stop_reason is None:
-                stop_reason = "Heartbeat 저장 실패"
-                if alerts is not None:
-                    alerts.stopped(stop_reason, now=_utc_now())
+                stop_reason = CollectionStop(StopCause.HEARTBEAT)
     if stop_reason is not None:
-        typer.echo(f"auto-watch 중단 사유: {stop_reason}", err=True)
+        _record_auto_watch_stop(invocation_id, stop_reason)
+        typer.echo(f"auto-watch 중단 사유: {stop_reason.label}", err=True)
         return False
     return stopped_by_user or max_cycles is not None
 
@@ -2097,7 +2125,7 @@ def _print_auto_watch_candidate_summary(
 class AutoWatchBatch:
     result: CaptureResult | None
     request_category: RequestCategory | None
-    stop_reason: str | None = None
+    stop_reason: CollectionStop | None = None
     transient_failure: str | None = None
 
 
@@ -2127,7 +2155,7 @@ def _capture_auto_watch_batch(
             err=True,
         )
         return AutoWatchBatch(
-            None, None, stop_reason=f"{EVENT_VIEW_ENDPOINT} 요청 기록 저장 실패"
+            None, None, stop_reason=CollectionStop(StopCause.REQUEST_LOG)
         )
     except httpx.RequestError:
         typer.echo(
@@ -2143,7 +2171,7 @@ def _capture_auto_watch_batch(
         return AutoWatchBatch(
             None,
             request_category,
-            stop_reason=f"{EVENT_VIEW_ENDPOINT} 수집 기록 저장 실패",
+            stop_reason=CollectionStop(StopCause.CAPTURE_STORAGE),
         )
 
     _print_capture_summary(result)
@@ -2158,7 +2186,7 @@ def _capture_auto_watch_batch(
         return AutoWatchBatch(
             result,
             request_category,
-            stop_reason=f"{EVENT_VIEW_ENDPOINT} HTTP {result.response.status_code}",
+            stop_reason=CollectionStop(StopCause.HTTP, result.response.status_code),
         )
 
     if result.response.is_error:

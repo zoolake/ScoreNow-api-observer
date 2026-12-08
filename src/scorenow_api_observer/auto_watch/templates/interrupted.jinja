@@ -1,0 +1,6 @@
+❌ Auto-watch 수집 중단
+- 오류 종료 시각 {{ occurred_at }}
+- systemd 종료 결과 {{ result or "미확인" }}{% if exit_code is not none %} · 종료 코드 {{ exit_code }}{% elif signal is not none %} · 종료 신호 {{ signal }}{% endif +%}
+{% if stop_reason %}
+- 중단 사유 {{ stop_reason }}
+{% endif %}

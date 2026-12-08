@@ -52,7 +52,7 @@ def test_single_missing_needs_three_consecutive_cycles_and_resets_when_returned(
         sent.append((title, description))
         return "123"
 
-    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path), started_at=START)
+    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path))
     events = {"A": event("A")}
     alerts.response(metadata(1, ["A"], []), cycle=1, events=events)
     for cycle in (2, 3, 5, 6, 6):
@@ -79,7 +79,7 @@ def test_two_missing_events_alert_immediately_and_repeated_absence_is_deduplicat
         sent.append(description)
         return "123"
 
-    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path), started_at=START)
+    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path))
     events = {event_id: event(event_id) for event_id in ("A", "B")}
     for cycle in (1, 2, 3):
         alerts.response(
@@ -98,9 +98,7 @@ def test_time_status_two_waits_for_thirty_minutes_after_schedule_and_continuous_
         sent.append((title, description))
         return "123"
 
-    alerts = AutoWatchAlerts(
-        DiscordAlertState(send, tmp_path), started_at=START
-    ).matches
+    alerts = AutoWatchAlerts(DiscordAlertState(send, tmp_path)).matches
     match = event("A")
     match.scheduled_at_utc = START + timedelta(minutes=15)
 
@@ -136,9 +134,7 @@ def test_match_status_transition_and_extra_period_alerts_survive_restart(tmp_pat
         return "123"
 
     def new_alerts():
-        return AutoWatchAlerts(
-            DiscordAlertState(send, tmp_path), started_at=START
-        ).matches
+        return AutoWatchAlerts(DiscordAlertState(send, tmp_path)).matches
 
     football = event("A")
     football.last_time_status = 3

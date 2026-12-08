@@ -55,9 +55,10 @@ def _response(
     *,
     endpoint: str,
     body: dict[str, object],
+    status_code: int = 200,
 ) -> httpx.Response:
     response = httpx.Response(
-        200,
+        status_code,
         content=json.dumps(body).encode(),
         headers={"content-type": "application/json"},
         request=httpx.Request("GET", f"https://example.test{endpoint}"),
@@ -191,6 +192,7 @@ def test_auto_discovery_files_feed_running_auto_watch_without_duplicates(
 def test_collection_alerts_and_scheduled_daily_report_share_local_records(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    systemd_state: Path,
 ) -> None:
     configured_policies = Path("config/auto_watch.yaml").read_text(encoding="utf-8")
     now = datetime(2026, 11, 19, 4, 15, tzinfo=UTC)
@@ -270,6 +272,7 @@ def test_collection_alerts_and_scheduled_daily_report_share_local_records(
     assert record.outcome == "completed"
     assert record.requested_at == now
 
+    systemd_state.write_text("LoadState=loaded\nActiveState=inactive\n")
     result = runner.invoke(cli.app, ["check-operations-alerts"])
     assert result.exit_code == 0, result.output
     assert len(messages) == 3
@@ -285,3 +288,124 @@ def test_collection_alerts_and_scheduled_daily_report_share_local_records(
     assert "Event View 1회" in path.read_text(encoding="utf-8")
     assert "test-token" not in path.read_text(encoding="utf-8")
     assert bets_calls == 1
+
+
+def test_operations_sends_outage_reminders_and_recovery_without_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    systemd_state: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = Path("config/auto_watch.yaml").read_text()
+    now = datetime(2026, 11, 19, 4, tzinfo=UTC)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "Settings", _FakeSettings)
+    monkeypatch.setattr(cli, "_utc_now", lambda: now)
+    monkeypatch.setattr(
+        cli,
+        "load_upcoming_targets",
+        lambda: [UpcomingTarget("1", "football", "94", "premier-league", True)],
+    )
+    Path("config").mkdir()
+    Path("config/auto_watch.yaml").write_text(config)
+    save_auto_watch_state(
+        AutoWatchState(
+            updated_at=now,
+            active_events=[
+                AutoWatchActiveEvent(
+                    event_id="A",
+                    sport_code="football",
+                    league_id="94",
+                    league_label="premier-league",
+                    scheduled_at_utc=now,
+                    added_at=now,
+                )
+            ],
+        )
+    )
+
+    class CaptureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(event_view_collector, "datetime", CaptureClock)
+    api_token = "test-token"
+    webhook_secret = "test-webhook-secret"
+    monkeypatch.setenv("BETS_API_TOKEN", api_token)
+    endpoint = "/v1/event/view"
+    responses = iter(
+        [
+            _response(endpoint=endpoint, status_code=429, body={"error": "rate limit"}),
+            _response(
+                endpoint=endpoint,
+                body={"success": 1, "results": [{"id": "A", "time_status": "1"}]},
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        event_view_collector, "get_event_view", lambda **kwargs: next(responses)
+    )
+    messages: list[dict[str, str]] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        messages.append(json.loads(request.content)["embeds"][0])
+        return httpx.Response(200, json={"id": str(len(messages))})
+
+    webhook = DiscordWebhook(
+        SecretStr(f"https://discord.example/api/webhooks/123/{webhook_secret}"),
+        httpx.MockTransport(transport),
+    )
+    monkeypatch.setattr(cli, "load_discord_webhook", lambda: webhook)
+    runner = CliRunner()
+    outputs: list[str] = []
+
+    def run(*args: str, exit_code: int = 0) -> None:
+        result = runner.invoke(cli.app, list(args))
+        assert result.exit_code == exit_code, result.output
+        outputs.append(result.output)
+
+    def check() -> None:
+        monkeypatch.setenv("INVOCATION_ID", "d" * 32)
+        run("check-operations-alerts")
+
+    failed, current = "a" * 32, "b" * 32
+    monkeypatch.setenv("INVOCATION_ID", failed)
+    run("auto-watch", "--max-cycles", "1", exit_code=1)
+    assert messages == []
+
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=failed\nInvocationID={failed}\n"
+        "ExecMainCode=1\nExecMainStatus=1\n"
+        "ExecMainExitTimestamp=Thu 2026-11-19 04:00:00 UTC\n"
+        f"Result={api_token} {webhook_secret}\n"
+    )
+    check()
+    now += timedelta(minutes=30)
+    check()
+    systemd_state.write_text(
+        f"LoadState=loaded\nActiveState=active\nSubState=running\nInvocationID={current}\n"
+    )
+    now += timedelta(minutes=30)
+    check()
+    now += timedelta(minutes=1)
+    monkeypatch.setenv("INVOCATION_ID", current)
+    run("auto-watch", "--max-cycles", "1")
+    assert len(messages) == 3
+    check()
+    check()
+
+    assert [message["title"] for message in messages] == [
+        "❌ Auto-watch 수집 중단",
+        "⚠️ Auto-watch 수집 중단 지속",
+        "⚠️ Auto-watch 수집 중단 지속",
+        "ℹ️ Auto-watch 수집 복구",
+    ]
+    assert "/v1/event/view HTTP 429" in messages[0]["description"]
+    assert "오류 종료" in messages[1]["description"]
+    assert "재시작 후 정상 수집 확인 대기" in messages[2]["description"]
+    db_content = Path("data/state/operations/auto-watch-health.sqlite3").read_bytes()
+    combined = repr(messages) + "\n".join(outputs) + caplog.text
+    for secret in (api_token, webhook_secret):
+        assert secret not in combined
+        assert secret.encode() not in db_content
