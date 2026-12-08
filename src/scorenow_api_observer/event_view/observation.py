@@ -1,6 +1,7 @@
 from typing import Any
 
 from scorenow_api_observer.event_view.models import EventObservation
+from scorenow_api_observer.event_view.response import normalize_event_id
 
 
 class InvalidEventObservationReferenceError(ValueError):
@@ -58,7 +59,7 @@ def extract_observed_event(
         )
 
     actual_event_id = event_result["id"]
-    if actual_event_id != event_id:
+    if normalize_event_id(actual_event_id) != event_id:
         raise InvalidEventObservationReferenceError(
             f"EventObservation의 event_id({event_id!r})와 "
             f"results[{result_index}].id({actual_event_id!r})가 일치하지 않습니다."

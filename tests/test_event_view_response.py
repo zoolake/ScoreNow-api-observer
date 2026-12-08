@@ -55,6 +55,20 @@ def test_analyze_event_view_response_with_requested_events() -> None:
     assert result.issues == []
 
 
+def test_analyze_event_view_response_matches_mixed_ids_in_response_order() -> None:
+    result = analyze_event_view_response(
+        requested_event_ids=["12456948", "12457652"],
+        response_json=_response({"id": 12457652}, {"id": "12456948"}),
+    )
+
+    assert result.returned_event_ids == ["12457652", "12456948"]
+    assert result.observable_events == [
+        ObservableEvent(event_id="12456948", result_index=1),
+        ObservableEvent(event_id="12457652", result_index=0),
+    ]
+    assert result.issues == []
+
+
 def test_analyze_event_view_response_with_missing_requested_event() -> None:
     result = analyze_event_view_response(
         requested_event_ids=["A", "B"],
@@ -98,6 +112,23 @@ def test_analyze_event_view_response_excludes_duplicate_event() -> None:
     ]
 
 
+def test_analyze_event_view_response_excludes_duplicate_ids_of_mixed_types() -> None:
+    result = analyze_event_view_response(
+        requested_event_ids=["12456948", "12457652"],
+        response_json=_response(
+            {"id": 12456948}, {"id": "12457652"}, {"id": "12456948"}
+        ),
+    )
+
+    assert result.returned_event_ids == ["12456948", "12457652", "12456948"]
+    assert result.observable_events == [
+        ObservableEvent(event_id="12457652", result_index=1),
+    ]
+    assert _issue_values(result.issues) == [
+        ("duplicate_event_id", "12456948", [0, 2]),
+    ]
+
+
 def test_analyze_event_view_response_with_missing_event_id() -> None:
     result = analyze_event_view_response(
         requested_event_ids=["A"],
@@ -108,6 +139,22 @@ def test_analyze_event_view_response_with_missing_event_id() -> None:
     assert result.observable_events == [ObservableEvent(event_id="A", result_index=1)]
     assert _issue_values(result.issues) == [
         ("missing_event_id", None, [0]),
+    ]
+
+
+@pytest.mark.parametrize(("raw_id", "requested_id"), [(True, "1"), (False, "0")])
+def test_analyze_event_view_response_rejects_boolean_ids(
+    raw_id: bool, requested_id: str
+) -> None:
+    result = analyze_event_view_response(
+        requested_event_ids=[requested_id], response_json=_response({"id": raw_id})
+    )
+
+    assert result.returned_event_ids == []
+    assert result.observable_events == []
+    assert _issue_values(result.issues) == [
+        ("missing_event_id", None, [0]),
+        ("missing_requested_event", requested_id, []),
     ]
 
 
