@@ -84,7 +84,7 @@ $github-review-pr https://github.com/zoolake/ScoreNow-api-observer/pull/2
 
 ### 개발 검사
 
-코드를 수정하기 전에 `make check`로 Ruff 검사·포맷, Pyright, pytest 결과를 확인하고 짧게 요약한다. 수정 후에는 변경 범위와 위험에 맞는 검사를 실행해 결과를 알린다. 개별 실행 대상은 `make lint`, `make format-check`, `make typecheck`, `make test`다.
+코드를 수정하기 전에 `make check`로 Ruff 검사·포맷, Pyright, Import Linter, pytest 결과를 확인하고 짧게 요약한다. 수정 후에는 변경 범위와 위험에 맞는 검사를 실행해 결과를 알린다. 개별 실행 대상은 `make lint`, `make format-check`, `make typecheck`, `make import-check`, `make test`다.
 
 GitHub Actions의 `python-checks`도 `.python-version`과 `uv.lock`으로 환경을 준비한 뒤 `make check`를 실행한다.
 

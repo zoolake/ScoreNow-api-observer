@@ -26,6 +26,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.17,<3",
     "pyright>=1.1.411",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
@@ -36,3 +37,34 @@ dev = [
 [tool.pyright]
 venvPath="."
 venv=".venv"
+
+[tool.importlinter]
+root_package = "scorenow_api_observer"
+
+[[tool.importlinter.contracts]]
+name = "기능 패키지와 타임라인의 CLI 역참조 금지"
+type = "forbidden"
+source_modules = [
+    "scorenow_api_observer.auto_watch",
+    "scorenow_api_observer.event_view",
+    "scorenow_api_observer.event_odds",
+    "scorenow_api_observer.reporting",
+    "scorenow_api_observer.upcoming",
+    "scorenow_api_observer.timeline_server",
+    "scorenow_api_observer.timeline_viewer",
+]
+forbidden_modules = ["scorenow_api_observer.cli"]
+
+[[tool.importlinter.contracts]]
+name = "타임라인의 실시간 수집 경로 의존 금지"
+type = "forbidden"
+source_modules = [
+    "scorenow_api_observer.timeline_server",
+    "scorenow_api_observer.timeline_viewer",
+]
+forbidden_modules = [
+    "scorenow_api_observer.upcoming.discovery",
+    "scorenow_api_observer.event_view.collector",
+    "scorenow_api_observer.event_odds.collector",
+    "scorenow_api_observer.bets_api_client",
+]
