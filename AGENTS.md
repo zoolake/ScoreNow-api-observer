@@ -19,6 +19,7 @@ Event View가 주 관찰 대상이며, Upcoming은 예정 경기 탐색에, Even
 
 ## 작업별로 읽을 문서
 
+- **Python 요구 버전·의존성·CLI 진입점·개발 도구 설정**을 확인할 때 [pyproject.toml](pyproject.toml)을 읽는다.
 - **수집·저장·비교·조회 흐름**을 이해하거나 수정할 때 [코드 지도](ARCHITECTURE.md#2-code-map)와 [유지할 동작](ARCHITECTURE.md#4-architectural-invariants)을 읽는다.
 - **CLI 사용법·저장 형식**을 확인할 때 [명령어](README.md#명령어)와 [저장 구조](README.md#저장-구조)를 읽는다. **수집·변화 감지 시각**을 다룰 때 [시간대 정책](README.md#시각의-의미와-시간대-정책)을 읽는다.
 - **기능 설계·OpenSpec 변경**을 진행할 때 [개발 워크플로](docs/development-workflow.md), [개발 원칙](docs/engineering-principles.md), [OpenSpec 실행 지침](openspec/config.yaml)을 읽는다.
