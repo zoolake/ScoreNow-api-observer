@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>{{ report.title }} · 변경사항 브리핑</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6f8; --paper: #fff; --surface: #edf1f6; --ink: #172331;
+      --muted: #4d5b6c; --line: #cbd4de; --accent: #174f9a; --accent-bg: #e5effd;
+      --add: #15532f; --add-bg: #e3f5e9; --remove: #881e28; --remove-bg: #fce8ea;
+      --warn: #714600; --warn-bg: #fff0d4;
+      font: 16px/1.65 system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme]) {
+        color-scheme: dark;
+        --bg: #101720; --paper: #17212c; --surface: #202e3b; --ink: #e9f0f7;
+        --muted: #aebdcd; --line: #3a4b5e; --accent: #a3cbff; --accent-bg: #263e5f;
+        --add: #9ce4b4; --add-bg: #153a2b; --remove: #ffb6ba; --remove-bg: #49232a;
+        --warn: #ffd180; --warn-bg: #49391b;
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #101720; --paper: #17212c; --surface: #202e3b; --ink: #e9f0f7;
+      --muted: #aebdcd; --line: #3a4b5e; --accent: #a3cbff; --accent-bg: #263e5f;
+      --add: #9ce4b4; --add-bg: #153a2b; --remove: #ffb6ba; --remove-bg: #49232a;
+      --warn: #ffd180; --warn-bg: #49391b;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    main { max-width: 76rem; margin: auto; padding: 2.5rem clamp(1rem, 4vw, 3rem) 4rem; }
+    h1, h2, h3, h4, p { margin: 0; overflow-wrap: anywhere; }
+    h1 { font-size: clamp(1.65rem, 4vw, 2.45rem); line-height: 1.22; letter-spacing: -.025em; word-break: keep-all; }
+    h2 { font-size: 1.45rem; }
+    h3 { font-size: 1.12rem; }
+    h4 { font-size: 1rem; }
+    a { color: var(--accent); }
+    button, select { font: inherit; color: inherit; }
+    button, select {
+      border: 1px solid var(--line); border-radius: .45rem; background: var(--paper);
+      padding: .35rem .7rem;
+    }
+    button, select, summary { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    code { font: .89em/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+    .header, .tools { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .6rem 1rem; }
+    .report-type { color: var(--accent); font-weight: 650; font-size: .91rem; margin-bottom: .35rem; }
+    .subtitle { color: var(--muted); margin: .6rem 0 1rem; }
+    .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; margin: 1rem 0; }
+    .kpi, section, figure, .finding {
+      border: 1px solid var(--line); border-radius: .65rem; background: var(--paper);
+    }
+    .kpi { padding: .65rem clamp(.5rem, 2vw, 1.15rem); }
+    .kpi dt { font-size: .85rem; color: var(--muted); }
+    .kpi dd { margin: 0; font-weight: 680; font-size: clamp(1.05rem, 3vw, 1.75rem); overflow-wrap: anywhere; }
+    .add { color: var(--add); }
+    .remove { color: var(--remove); }
+    nav { display: flex; flex-wrap: wrap; gap: .45rem; margin: 1.45rem 0 .8rem; }
+    [role="tab"][aria-selected="true"] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent); font-weight: 700; }
+    section { padding: clamp(.8rem, 3vw, 1.7rem); margin: 0 0 1rem; }
+    section > h2 { margin-bottom: .6rem; }
+    section > h3 { margin: 1.35rem 0 .5rem; }
+    .finding-list, .flow { margin: .5rem 0; padding: 0; }
+    .finding-list { list-style: none; }
+    .flow { padding-left: 1.6rem; }
+    .finding { margin: .45rem 0; padding: .55rem .75rem; }
+    .finding p, .answer p { margin-top: .25rem; }
+    .badge {
+      display: inline-block; vertical-align: .1em; font-size: .77rem; font-weight: 700;
+      color: var(--accent); background: var(--accent-bg); border-radius: .3rem; padding: .05rem .35rem; margin-right: .3rem;
+    }
+    .badge.inference, .badge.partial, .badge.blocked { color: var(--warn); background: var(--warn-bg); }
+    .badge.suggestion, .badge.unknown, .badge.not_run, .badge.unverified, .badge.not_applicable { color: var(--muted); background: var(--surface); }
+    .badge.passed, .badge.met { color: var(--add); background: var(--add-bg); }
+    .badge.failed, .badge.unmet { color: var(--remove); background: var(--remove-bg); }
+    .muted, .evidence { color: var(--muted); font-size: .88rem; }
+    details { margin: .5rem 0; }
+    details > summary { color: var(--accent); font-weight: 620; overflow-wrap: anywhere; }
+    details > ul { padding-left: 1.3rem; margin: .25rem 0; }
+    .basis { padding: .5rem .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); }
+    .basis-id { margin-inline-start: .45rem; }
+    dl.meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 1rem; margin: .4rem 0; }
+    dl.meta dt { color: var(--muted); }
+    dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+    .table-wrap, .figure-scroll, .diff { overflow: auto; }
+    table { border-collapse: collapse; width: 100%; text-align: left; font-size: .94rem; }
+    th, td { vertical-align: top; padding: .58rem .65rem; border-bottom: 1px solid var(--line); }
+    thead th { background: var(--surface); }
+    tbody th { font-weight: 620; text-align: left; }
+    tr > :first-child { min-width: 8rem; }
+    .wide td { min-width: 8rem; }
+    figure { margin: 0; padding: .65rem .8rem; }
+    .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--figure-column)), 1fr)); gap: .7rem; }
+    figure figcaption { font-weight: 700; margin-bottom: .2rem; }
+    svg { display: block; width: min(100%, var(--figure-width)); height: auto; min-width: var(--figure-min); margin: .5rem auto; }
+    svg rect { fill: var(--surface); stroke: var(--line); }
+    svg text { fill: var(--ink); font: 14px system-ui, sans-serif; }
+    svg polyline { stroke: var(--accent); stroke-width: 1.6; fill: none; }
+    svg marker path { fill: var(--accent); }
+    .code-card, .answer { border: 1px solid var(--line); border-radius: .5rem; padding: .6rem .7rem; }
+    .diff { padding: 0; background: var(--surface); border-radius: .35rem; font-size: .84rem; }
+    .diff table { font: inherit; width: max-content; min-width: 100%; }
+    .diff th, .diff td { padding: .1rem .4rem; min-width: auto; border: 0; }
+    .diff td:first-child, .diff td:nth-child(2) { color: var(--muted); min-width: 2.5rem; text-align: right; }
+    .diff tr.added { color: var(--add); background: var(--add-bg); }
+    .diff tr.removed { color: var(--remove); background: var(--remove-bg); }
+    .diff td code { white-space: pre; }
+    .answer { margin: .35rem 0 .65rem; }
+    .answer details { margin: .25rem 0 0; }
+    @media (max-width: 38rem) {
+      main { padding-top: 1rem; }
+      .header { align-items: start; }
+      nav { gap: .3rem; }
+      nav button { padding: .3rem .47rem; font-size: .88rem; }
+    }
+    @media print {
+      nav, .tools { display: none !important; }
+      main { padding: 0; }
+      section[hidden] { display: block !important; }
+    }
+  </style>
+</head>
+<body>
+{% set kind_labels = {"fact": "확인된 사실", "inference": "추론", "suggestion": "개선 제안", "unknown": "미확인"} %}
+{% set revision_labels = {"base": "변경 전", "target": "대상 커밋", "working_tree": "작업 트리"} %}
+{% set impl_labels = {"met": "충족", "partial": "일부 충족", "unmet": "미충족", "unknown": "미확인"} %}
+{% set test_labels = {"passed": "통과", "failed": "실패", "partial": "일부 검증", "unverified": "미검증", "not_applicable": "해당 없음", "not_run": "미실행", "blocked": "실행 불가"} %}
+{% set storage_labels = {"code": "코드에 고정", "config": "설정에서 관리", "mixed": "코드와 설정", "unknown": "미확인", "not_applicable": "해당 없음"} %}
+{% set file_labels = {"added": "추가", "modified": "수정", "deleted": "삭제", "renamed": "이름 변경", "copied": "복사", "other": "기타"} %}
+{% macro path_ref(location) %}
+<span class="muted">{{ revision_labels[location.revision] }}</span>
+<code>{{ location.path }}{% if location.line is defined %}:{{ location.line }}{% if location.end_line is defined %}–{{ location.end_line }}{% endif %}{% endif %}</code>
+{% if location.symbol is defined %}<code>{{ location.symbol }}</code>{% endif %}
+{% if location.label is defined %}<span>{{ location.label }}</span>{% endif %}
+{% endmacro %}
+{% macro evidence(items) %}
+{% if items %}
+<details class="evidence">
+  <summary>근거 ({{ items|length }})</summary>
+  <ul>{% for item in items %}<li>{{ path_ref(item) }}</li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% endmacro %}
+{% macro finding(item) %}
+<span class="badge {{ item.kind }}">{{ kind_labels[item.kind] }}</span><strong>{{ item.title }}</strong>
+<p>{{ item.detail }}</p>
+{{ evidence(item.evidence) }}
+{% endmacro %}
+{% macro findings(items, ordered=false) %}
+{% if items %}
+{% set tag = "ol" if ordered else "ul" %}
+<{{ tag }} class="{{ 'flow' if ordered else 'finding-list' }}">
+  {% for item in items %}<li class="finding">{{ finding(item) }}</li>{% endfor %}
+</{{ tag }}>
+{% else %}<p class="muted">기록된 항목이 없습니다.</p>{% endif %}
+{% endmacro %}
+{% macro comparison(rows, label) %}
+{% if rows %}
+<div class="table-wrap">
+  <table aria-label="{{ label }}">
+    <thead><tr><th scope="col">항목</th><th scope="col">변경 전 (AS-IS)</th><th scope="col">변경 후 (TO-BE)</th></tr></thead>
+    <tbody>
+      {% for row in rows %}<tr><th scope="row">{{ row.topic }}</th><td>{{ row.before }}</td><td>{{ row.after }}{{ evidence(row.evidence) }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}<p class="muted">기록된 비교가 없습니다.</p>{% endif %}
+{% endmacro %}
+{% macro diagram(model, side, label) %}
+<figure>
+  <figcaption id="diagram-{{ side }}">{{ label }}</figcaption>
+  <p class="muted">{{ model.description }}</p>
+  {% if model.nodes %}
+  <div class="figure-scroll" tabindex="0" role="region" aria-labelledby="diagram-{{ side }}">
+    <svg role="img" aria-labelledby="diagram-{{ side }}" aria-describedby="diagram-desc-{{ side }}"
+      viewBox="0 0 {{ model.w }} {{ model.h }}" style="--figure-width: {{ model.w }}px; --figure-min: {{ (model.w * 0.74)|round|int }}px">
+      <desc id="diagram-desc-{{ side }}">{{ model.description }}</desc>
+      <defs><marker id="arrow-{{ side }}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs>
+      {% for edge in model.edges %}
+      <polyline points="{{ edge.points }}" marker-end="url(#arrow-{{ side }})"><title>{{ edge.label }}</title></polyline>
+      {% endfor %}
+      {% for node in model.nodes %}
+      <rect x="{{ node.x }}" y="{{ node.y }}" width="{{ model.node_width }}" height="{{ model.node_height }}" rx="7"></rect>
+      <text x="{{ node.x + model.node_width // 2 }}" y="{{ node.y + model.node_height // 2 - (node.lines|length - 1) * 8 + 5 }}" text-anchor="middle">
+        {%- for line in node.lines %}<tspan x="{{ node.x + model.node_width // 2 }}" dy="{{ 0 if loop.first else 16 }}">{{ line }}</tspan>{% endfor -%}
+      </text>
+      {% endfor %}
+    </svg>
+  </div>
+  {% if model.edges %}
+  <details class="evidence">
+    <summary>연결 설명</summary>
+    <ul>{% for edge in model.edges %}<li><strong>{{ edge.from_label }} → {{ edge.to_label }}</strong> · {{ edge.label }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% endif %}
+</figure>
+{% endmacro %}
+<main>
+  <header class="header">
+    <div>
+      <p class="report-type">변경사항 브리핑</p>
+      <h1>{{ report.title }}</h1>
+      <p class="subtitle"><code>{{ report.change_id }}</code> · <time datetime="{{ report.generated_at }}">{{ report.generated_at }}</time> UTC</p>
+    </div>
+    <div class="tools">
+      <a href="#knowledge-check">이해도 확인</a>
+      <label id="theme-control" hidden>테마
+        <select id="theme">
+          <option value="system">시스템</option><option value="light">라이트</option><option value="dark">다크</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  {% set stats = report.overview.stats %}
+  <dl class="kpis" aria-label="변경 통계">
+    <div class="kpi"><dt>변경 파일</dt><dd>{{ '미확인' if stats.files is none else '{:,}'.format(stats.files) }}</dd></div>
+    <div class="kpi"><dt>추가 줄</dt><dd class="add">{{ '미확인' if stats.additions is none else '+{:,}'.format(stats.additions) }}</dd></div>
+    <div class="kpi"><dt>삭제 줄</dt><dd class="remove">{{ '미확인' if stats.deletions is none else '−{:,}'.format(stats.deletions) }}</dd></div>
+  </dl>
+  <details class="basis">
+    <summary>분석 기준과 자료 범위
+      <span class="basis-id muted"><code>{{ report.comparison.base[:7] }} → {% if report.comparison.kind == 'commits' %}{{ report.comparison.target[:7] }}{% else %}{{ report.comparison.diff_sha256[:8] }}{% endif %}</code></span>
+    </summary>
+    <dl class="meta">
+      <dt>비교 기준</dt><dd><code>{{ report.comparison.base }}</code></dd>
+      <dt>{{ '대상 커밋' if report.comparison.kind == 'commits' else '작업 트리 HEAD' }}</dt><dd><code>{{ report.comparison.target }}</code></dd>
+      {% if report.comparison.diff_sha256 is defined %}
+      <dt>Diff SHA-256</dt><dd><code>{{ report.comparison.diff_sha256 }}</code></dd>
+      {% endif %}
+    </dl>
+    <p>{{ report.comparison.summary }}</p>
+    {{ evidence(report.sources) }}
+    {% if report.scope_notes %}{{ findings(report.scope_notes) }}{% endif %}
+  </details>
+
+  <nav role="tablist" aria-label="브리핑 섹션" hidden>
+    {% for name in ["Overview", "Behavior", "Architecture", "Code", "Verification"] %}
+    <button type="button" role="tab" id="tab-{{ name|lower }}" aria-controls="{{ name|lower }}">{{ name }}</button>
+    {% endfor %}
+  </nav>
+
+  <section id="overview" aria-labelledby="overview-title">
+    <h2 id="overview-title">Overview <span class="muted">개요</span></h2>
+    <div class="finding">{{ finding(report.overview.purpose) }}</div>
+    <h3>개발자가 먼저 확인할 변경</h3>
+    {{ findings(report.overview.highlights) }}
+    <h3>변경 전후 동작</h3>
+    {{ comparison(report.overview.comparison, "변경 전후 동작") }}
+    <h3>주요 위험</h3>
+    {{ findings(report.overview.risks) }}
+    {% if report.overview.files %}
+    <details>
+      <summary>변경 파일 ({{ report.overview.files|length }})</summary>
+      <div class="table-wrap"><table aria-label="변경 파일">
+        <thead><tr><th scope="col">파일</th><th scope="col">상태</th><th scope="col">추가</th><th scope="col">삭제</th></tr></thead>
+        <tbody>{% for file in report.overview.files %}
+        <tr><th scope="row">{% if file.previous_path is defined %}<code>{{ file.previous_path }}</code> → {% endif %}<code>{{ file.path }}</code></th>
+          <td>{{ file_labels[file.status] }}</td><td>{{ '미확인' if file.additions is none else file.additions }}</td><td>{{ '미확인' if file.deletions is none else file.deletions }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </details>
+    {% endif %}
+  </section>
+
+  <section id="behavior" aria-labelledby="behavior-title">
+    <h2 id="behavior-title">Behavior <span class="muted">동작과 정책</span></h2>
+    <h3>정상 흐름</h3>
+    {{ findings(report.behavior.flow, ordered=true) }}
+    <h3>예외 처리</h3>
+    {{ comparison(report.behavior.exceptions, "예외 처리") }}
+    <h3>정책값과 기본값</h3>
+    {% if report.behavior.policies %}
+    <div class="table-wrap"><table class="wide" aria-label="정책값과 기본값">
+      <thead><tr><th scope="col">정책</th><th scope="col">변경 전</th><th scope="col">변경 후</th><th scope="col">기본값</th><th scope="col">관리 위치</th></tr></thead>
+      <tbody>
+        {% for policy in report.behavior.policies %}
+        <tr><th scope="row">{{ policy.name }}</th><td>{{ policy.before }}</td><td>{{ policy.after }}</td><td>{{ policy.default }}</td>
+          <td><strong>{{ storage_labels[policy.storage] }}</strong><p>{{ policy.location }}</p>{{ evidence(policy.evidence) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<p class="muted">기록된 정책이 없습니다.</p>{% endif %}
+    <h3>사용자 영향</h3>
+    {{ findings(report.behavior.impacts) }}
+  </section>
+
+  <section id="architecture" aria-labelledby="architecture-title">
+    <h2 id="architecture-title">Architecture <span class="muted">구조와 책임</span></h2>
+    {% set widest = [diagrams.before.w, diagrams.after.w]|max %}
+    <div class="figures" style="--figure-column: {{ (widest * 0.74 + 32)|round|int }}px">
+      {{ diagram(diagrams.before, "before", "변경 전 구조") }}
+      {{ diagram(diagrams.after, "after", "변경 후 구조") }}
+    </div>
+    <h3>모듈 책임과 의존 관계</h3>
+    {{ comparison(report.architecture.modules, "모듈 책임과 의존 관계") }}
+    <h3>설계 결정과 근거</h3>
+    {{ findings(report.architecture.decisions) }}
+    <h3>개발 원칙 검토</h3>
+    {{ findings(report.architecture.principles) }}
+    <h3>설계의 장단점</h3>
+    {{ findings(report.architecture.tradeoffs) }}
+  </section>
+
+  <section id="code" aria-labelledby="code-title">
+    <h2 id="code-title">Code <span class="muted">핵심 코드</span></h2>
+    {% for item in report.code.highlights %}
+    <details class="code-card" {% if loop.first %}open{% endif %}>
+      <summary>{{ item.title }}</summary>
+      <div class="finding">{{ finding(item.reason) }}</div>
+      {% if item.before %}<p>{{ path_ref(item.before.location) }}</p>{% endif %}
+      {% if item.after %}<p>{{ path_ref(item.after.location) }}</p>{% endif %}
+      <div class="diff" tabindex="0" role="region" aria-label="코드 차이">
+        <table aria-label="코드 Diff">
+          <thead><tr><th scope="col">이전 줄</th><th scope="col">이후 줄</th><th scope="col">코드</th></tr></thead>
+          <tbody>
+            {% for kind, old_line, new_line, line in diff_lines(item.before, item.after) %}
+            <tr class="{{ kind }}"><td>{{ old_line }}</td><td>{{ new_line }}</td>
+              <td><code>{{ '+' if kind == 'added' else '−' if kind == 'removed' else ' ' }} {{ line }}</code></td></tr>
+            {% else %}<tr><td colspan="3">발췌 범위에 텍스트 차이가 없습니다.</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% else %}<p class="muted">기록된 코드 발췌가 없습니다.</p>{% endfor %}
+    <h3>중복과 복잡성</h3>
+    {{ findings(report.code.quality) }}
+  </section>
+
+  <section id="verification" aria-labelledby="verification-title">
+    <h2 id="verification-title">Verification <span class="muted">명세와 테스트</span></h2>
+    <h3>명세별 충족 여부</h3>
+    {% if report.verification.requirements %}
+    <div class="table-wrap"><table aria-label="명세별 검증">
+      <thead><tr><th scope="col">요구사항</th><th scope="col">구현</th><th scope="col">테스트</th><th scope="col">결과와 근거</th></tr></thead>
+      <tbody>
+        {% for row in report.verification.requirements %}
+        <tr><th scope="row">{{ row.requirement }}</th><td><span class="badge {{ row.implementation }}">{{ impl_labels[row.implementation] }}</span></td>
+          <td><span class="badge {{ row.tests }}">{{ test_labels[row.tests] }}</span></td><td>{{ row.detail }}{{ evidence(row.evidence) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<p class="muted">기록된 명세 검증이 없습니다.</p>{% endif %}
+    <h3>실행 명령과 결과</h3>
+    {% if report.verification.runs %}
+    <div class="table-wrap"><table aria-label="실행 명령과 결과">
+      <thead><tr><th scope="col">명령</th><th scope="col">실행 대상</th><th scope="col">상태</th><th scope="col">종료 코드</th><th scope="col">결과</th></tr></thead>
+      <tbody>
+        {% for run in report.verification.runs %}
+        <tr><th scope="row"><code>{{ run.command }}</code></th><td>{{ run.target }}</td>
+          <td><span class="badge {{ run.status }}">{{ test_labels[run.status] }}</span></td><td>{{ '—' if run.exit_code is none else run.exit_code }}</td><td>{{ run.result }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<p class="muted">기록된 명령 실행이 없습니다.</p>{% endif %}
+    <h3>실패와 미검증 영역</h3>
+    {{ findings(report.verification.gaps) }}
+    <h3>남은 기술적 위험</h3>
+    {{ findings(report.verification.risks) }}
+  </section>
+
+  <section id="knowledge-check" aria-labelledby="knowledge-title">
+    <h2 id="knowledge-title">Knowledge Check <span class="muted">이해도 확인</span></h2>
+    <ol class="flow">
+      {% for item in report.knowledge_check %}
+      <li>
+        <p>{{ item.question }}</p>
+        <details class="answer">
+          <summary>정답과 해설 보기</summary>
+          <p><strong>{{ item.answer }}</strong></p><p>{{ item.explanation }}</p>{{ evidence(item.evidence) }}
+        </details>
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+</main>
+<script>
+  const themeControl = document.querySelector("#theme-control");
+  const theme = document.querySelector("#theme");
+  theme.value = "system";
+  theme.addEventListener("change", () => {
+    if (theme.value === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme.value;
+  });
+  themeControl.hidden = false;
+
+  const tabList = document.querySelector('[role="tablist"]');
+  const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
+  function selectTab(selected, focus = false) {
+    tabs.forEach((tab) => {
+      const active = tab === selected;
+      const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      tab.tabIndex = active ? 0 : -1;
+      tab.setAttribute("aria-selected", String(active));
+      panel.hidden = !active;
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+    });
+    if (focus) selected.focus();
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      const offsets = {ArrowLeft: -1, ArrowRight: 1};
+      let next;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      else if (event.key in offsets) next = (index + offsets[event.key] + tabs.length) % tabs.length;
+      else return;
+      event.preventDefault();
+      selectTab(tabs[next], true);
+    });
+  });
+  selectTab(tabs.find((tab) => "#" + tab.getAttribute("aria-controls") === window.location.hash) || tabs[0]);
+  tabList.hidden = false;
+</script>
+</body>
+</html>

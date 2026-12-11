@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ report.change.title }} · 설계 리뷰</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f5f1; --surface: #fff; --subtle: #eef1ec; --line: #d7ded8;
+      --ink: #172823; --muted: #4b6259; --accent: #126353; --accent-bg: #dff0e9;
+      --danger: #902337; --danger-bg: #f9e7ea; --warn: #754510; --warn-bg: #f8efda;
+      --shadow: 0 2px 6px #142e2310;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #121b18; --surface: #1b2924; --subtle: #243630; --line: #40564d;
+      --ink: #edf5ee; --muted: #b0c3b9; --accent: #92dfc7; --accent-bg: #24483e;
+      --danger: #ffabb7; --danger-bg: #552632; --warn: #f9d09a; --warn-bg: #4b3923;
+      --shadow: none;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme]) {
+        color-scheme: dark;
+        --bg: #121b18; --surface: #1b2924; --subtle: #243630; --line: #40564d;
+        --ink: #edf5ee; --muted: #b0c3b9; --accent: #92dfc7; --accent-bg: #24483e;
+        --danger: #ffabb7; --danger-bg: #552632; --warn: #f9d09a; --warn-bg: #4b3923;
+        --shadow: none;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; background: var(--bg); color: var(--ink); line-height: 1.65;
+      font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      overflow-wrap: anywhere;
+    }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 3px;
+    }
+    h1, h2, h3, h4, p, ul, ol, figure { margin: 0; }
+    h1, h2, h3, h4 { line-height: 1.3; }
+    h1 { font-size: clamp(1.75rem, 4vw, 2.7rem); letter-spacing: -.035em; }
+    h2 { font-size: 1.45rem; letter-spacing: -.025em; }
+    h3 { font-size: 1.075rem; }
+    ul, ol { padding-inline-start: 1.35rem; }
+    code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; }
+    code { font-size: .89em; }
+    pre { overflow: auto; padding: .85rem; border-radius: .5rem; background: var(--subtle); }
+    .wrap { width: min(75rem, calc(100% - 2.5rem)); margin-inline: auto; }
+    .hero { padding-block: 2.3rem 1.7rem; border-top: .35rem solid var(--accent); background: var(--surface); }
+    .hero-top, .heading, .meta, .links, .summary-title, .filters, .decision-check { display: flex; align-items: center; gap: .65rem; }
+    .hero-top, .heading, .filters { justify-content: space-between; }
+    .hero-top, .meta, .links, .heading, .filters { flex-wrap: wrap; }
+    .hero h1 { margin-block: .65rem .8rem; }
+    .small, .meta, .links, figcaption, .empty { color: var(--muted); font-size: .91rem; }
+    .verdict { margin-block: 1.2rem; padding: 1rem 1.25rem; border-radius: .7rem; background: var(--accent-bg); }
+    .verdict h2 { margin-bottom: .35rem; color: var(--accent); }
+    .verdict.ready_after_revision, .verdict.insufficient_information { background: var(--warn-bg); }
+    .verdict.ready_after_revision h2, .verdict.insufficient_information h2 { color: var(--warn); }
+    .verdict.resolve_before_implementation { background: var(--danger-bg); }
+    .verdict.resolve_before_implementation h2 { color: var(--danger); }
+    .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .6rem; margin: 0; }
+    .metrics div { padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .6rem; }
+    .metrics dt { color: var(--muted); font-size: .85rem; }
+    .metrics dd { margin: 0; font-size: 1.6rem; font-weight: 730; font-variant-numeric: tabular-nums; }
+    .navigation { position: sticky; top: 0; z-index: 2; background: var(--surface); border-block: 1px solid var(--line); }
+    .navigation div { display: flex; gap: .25rem; overflow: auto; padding: .35rem .2rem; }
+    .navigation a { white-space: nowrap; padding: .42rem .65rem; border-radius: .4rem; text-decoration: none; color: var(--ink); }
+    .navigation a:hover { background: var(--accent-bg); color: var(--accent); }
+    main { padding-block: 1.5rem 3rem; }
+    section + section { margin-top: 2.15rem; }
+    section > h2, .heading { margin-bottom: .85rem; }
+    [id] { scroll-margin-top: 4.2rem; }
+    .stack > * + * { margin-top: .65rem; }
+    .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
+    .card, .table-wrap {
+      background: var(--surface); border: 1px solid var(--line); border-radius: .7rem; box-shadow: var(--shadow);
+    }
+    .card { padding: .9rem 1rem; }
+    .card[open] > summary { padding-bottom: .55rem; border-bottom: 1px solid var(--line); margin-bottom: .75rem; }
+    summary { cursor: pointer; font-weight: 670; }
+    .summary-title { display: inline-flex; flex-wrap: wrap; vertical-align: middle; }
+    .table-wrap { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    caption { text-align: left; padding: .85rem 1rem; font-weight: 700; }
+    th, td { padding: .65rem .9rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead { background: var(--subtle); }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .matrix { min-width: 39rem; }
+    .matrix td:nth-child(2) { white-space: nowrap; }
+    .options { min-width: 33rem; }
+    .options tbody th { min-width: 8rem; }
+    .pairs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .32rem .9rem; margin: 0; }
+    .pairs dt { color: var(--muted); font-weight: 650; }
+    .pairs dd { margin: 0; }
+    .badge { display: inline-block; border-radius: 1rem; padding: .12rem .52rem; background: var(--subtle); font-size: .8rem; font-weight: 720; }
+    .badge.met { color: var(--accent); background: var(--accent-bg); }
+    .badge.critical, .badge.high, .badge.blocked, .badge.unmet { color: var(--danger); background: var(--danger-bg); }
+    .badge.medium, .badge.improve, .badge.unverified { color: var(--warn); background: var(--warn-bg); }
+    .filters { justify-content: flex-start; margin-bottom: .8rem; }
+    select { max-width: 100%; font: inherit; color: var(--ink); background: var(--surface); padding: .33rem .45rem; border: 1px solid var(--line); border-radius: .35rem; }
+    .filters label > span, .theme span { display: block; font-size: .83rem; color: var(--muted); }
+    .decision-check { align-items: flex-start; font-weight: 700; }
+    .decision-check input { accent-color: var(--accent); margin-top: .48rem; }
+    .diagram-canvas { overflow: auto; max-height: 32rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); }
+    svg { display: block; max-width: none; font-size: 14px; }
+    .node rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+    .node text { fill: var(--ink); }
+    .edge { stroke: var(--accent); stroke-width: 1.7; }
+    .arrow { fill: var(--accent); }
+    .edge-label { font-size: 12px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+    footer { padding-block: 1rem 2rem; border-top: 1px solid var(--line); }
+    @media (max-width: 47rem) {
+      .wrap { width: calc(100% - 1.45rem); }
+      .comparison { grid-template-columns: minmax(0, 1fr); }
+      .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 28rem) {
+      .pairs { display: block; }
+      .pairs dd { margin-bottom: .4rem; }
+      .filters > label { flex: 1 1 9rem; }
+      .filters select { width: 100%; }
+    }
+    @media print {
+      .navigation, .filters, .theme { display: none !important; }
+      body { font-size: 10pt; }
+      .card, .table-wrap { box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+{% set verdicts = {"ready": "구현 진행 가능", "ready_after_revision": "수정 후 구현 가능", "resolve_before_implementation": "구현 전 해결 필요", "insufficient_information": "판단에 필요한 정보 부족"} %}
+{% set results = {"met": "충족", "improve": "개선 권장", "unmet": "미충족", "unverified": "미확인", "not_applicable": "해당 없음"} %}
+{% set kinds = {"defect": "설계 결함", "risk": "잠재적 위험", "suggestion": "개선 제안"} %}
+{% set confidence = {"high": "높음", "medium": "중간", "low": "낮음"} %}
+{% set evidence_kinds = {"proposal": "제안", "design": "설계", "spec": "명세", "tasks": "작업 계획", "code": "코드", "test_source": "테스트 코드", "architecture": "아키텍처 규칙", "principle": "개발 원칙", "adr": "아키텍처 결정 기록", "config": "설정", "prior_report": "기존 리포트", "user_decision": "사용자 결정"} %}
+{% set limits = {"missing": "누락 자료", "unverified": "미확인", "assumption": "가정"} %}
+{% set history_status = {"resolved": "해결됨", "partially_resolved": "부분 해결됨", "unresolved": "미해결", "risk_accepted": "명시적 위험 수용", "not_applicable": "더 이상 해당 없음", "new": "신규 발견"} %}
+{% set verification_kinds = {"requirement": "요구사항", "failure_recovery": "실패와 복구", "boundary": "경계값", "regression": "회귀", "integration": "통합", "architecture": "아키텍처 규칙"} %}
+{% set alternative_labels = {"approach": "설계 방식", "requirement_fit": "요구사항 충족", "advantages": "장점", "disadvantages": "단점", "implementation_cost": "구현 비용", "scope": "변경 범위", "complexity": "복잡성", "maintenance": "유지보수 비용", "testability": "테스트 가능성", "remaining_risk": "남는 위험"} %}
+{% macro references(ids) %}
+  {% if ids %}
+  <p class="links"><span>근거</span>
+    {% for id in ids %}{% set entry = evidence_lookup[id] %}
+    <a href="#evidence-{{ id }}">{{ evidence_kinds[entry.kind] }}{% if entry.path is defined %} · <code>{{ entry.path }}{% if entry.line is defined %}:{{ entry.line }}{% endif %}</code>{% endif %}</a>
+    {% endfor %}
+  </p>
+  {% endif %}
+{% endmacro %}
+{% macro finding_links(ids) %}
+  {% for id in ids %}<a href="#finding-{{ id }}"><code>{{ id }}</code></a>{% if not loop.last %} · {% endif %}{% endfor %}
+{% endmacro %}
+{% macro bullet_list(items) %}
+  <ul>{% for item in items %}<li>{{ item }}</li>{% endfor %}</ul>
+{% endmacro %}
+{% macro diagram(data, uid) %}
+  {% set graph = layout(data) %}
+  <figure class="stack">
+    <h4 id="{{ uid }}-title">{{ graph.title }}</h4>
+    <div class="diagram-canvas" tabindex="0" role="region" aria-labelledby="{{ uid }}-title">
+      <svg width="{{ graph.width }}" height="{{ graph.height }}" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-labelledby="{{ uid }}-title" aria-describedby="{{ uid }}-description">
+        <defs><marker id="{{ uid }}-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path class="arrow" d="M 0 0 L 7 3.5 L 0 7 Z"/></marker></defs>
+        {% for item in graph.edges %}
+          {% set x1, y1, x2, y2 = item.points %}
+          <line class="edge" x1="{{ x1 }}" y1="{{ y1 }}" x2="{{ x2 }}" y2="{{ y2 }}" marker-end="url(#{{ uid }}-arrow)"/>
+        {% endfor %}
+        {% for node in graph.nodes %}
+          <g class="node">
+            <rect x="{{ node.x }}" y="{{ node.y }}" width="{{ graph.box_width }}" height="{{ graph.box_height }}" rx="10"/>
+            {% for line in node.lines %}
+              <text x="{{ node.x + graph.box_width / 2 }}" y="{{ node.y + graph.box_height / 2 + (loop.index0 - (loop.length - 1) / 2) * 12 }}" dominant-baseline="central" text-anchor="middle">{{ line }}</text>
+            {% endfor %}
+          </g>
+        {% endfor %}
+        {% for item in graph.edges %}
+          {% set x1, y1, x2, y2 = item.points %}
+          <text class="edge-label" x="{{ (x1 + x2) / 2 }}" y="{{ (y1 + y2) / 2 - 6 }}" text-anchor="middle">{{ item.label }}</text>
+        {% endfor %}
+      </svg>
+    </div>
+    <figcaption id="{{ uid }}-description">{{ graph.description }}</figcaption>
+    {% if graph.edges %}
+      <details><summary>연결 관계 읽기</summary>
+        <ul>{% for item in graph.edges %}<li>{{ item.start_label }} → {{ item.end_label }} · {{ item.label }}</li>{% endfor %}</ul>
+      </details>
+    {% endif %}
+  </figure>
+{% endmacro %}
+
+<header class="hero" id="overview">
+  <div class="wrap">
+    <div class="hero-top">
+      <div class="meta"><strong>설계 리뷰</strong><span>{{ "가상 검증 데이터" if report.snapshot.kind == "synthetic" else "프로젝트 분석" }}</span></div>
+      <label class="theme" id="theme-control" hidden><span>화면 테마</span>
+        <select id="theme-select"><option value="system">시스템 설정</option><option value="light">라이트</option><option value="dark">다크</option></select>
+      </label>
+    </div>
+    <h1>{{ report.change.title }}</h1>
+    <div class="meta"><code>{{ report.change.id }}</code><time datetime="{{ report.snapshot.analyzed_at }}">{{ report.snapshot.analyzed_at }} UTC</time></div>
+    <div class="verdict {{ report.overview.verdict }}">
+      <h2>{{ verdicts[report.overview.verdict] }}</h2>
+      <p>{{ report.overview.rationale }}</p>
+    </div>
+    <dl class="metrics" aria-label="발견 사항 통계">
+      {% for severity, label in severities.items() %}
+        <div><dt>{{ label }}</dt><dd data-stat="{{ severity }}">{{ stats[severity] }}</dd></div>
+      {% endfor %}
+      <div><dt>구현 차단</dt><dd data-stat="blockers">{{ stats.blockers }}</dd></div>
+      <div><dt>사용자 결정</dt><dd data-stat="decisions">{{ stats.decisions }}</dd></div>
+    </dl>
+  </div>
+</header>
+<nav class="navigation" aria-label="리포트 섹션">
+  <div class="wrap">
+    <a href="#overview">개요</a><a href="#design">설계</a><a href="#matrix">검토 매트릭스</a>
+    <a href="#findings">발견 사항</a><a href="#alternatives">대안</a><a href="#decisions">결정</a>
+    <a href="#verification">검증</a><a href="#evidence">근거와 한계</a>
+  </div>
+</nav>
+
+<main class="wrap">
+  <section class="card stack" aria-labelledby="scope-heading">
+    <h2 id="scope-heading">리뷰 범위와 결론</h2>
+    <p>{{ report.overview.scope }}</p>
+    {{ bullet_list(report.overview.conclusions) }}
+    <details>
+      <summary>분석 기준과 입력 파일</summary>
+      <dl class="pairs">
+        <dt>기준 커밋</dt><dd><code>{{ report.snapshot.commit or "기록 대상 아님" }}</code></dd>
+        <dt>설계 입력 SHA-256</dt><dd><code>{{ report.snapshot.design_inputs.sha256 }}</code></dd>
+        <dt>관련 작업 트리</dt><dd><code>{{ report.snapshot.working_tree.sha256 or "기준 커밋과 동일" }}</code></dd>
+        <dt>리뷰 ID</dt><dd><code>{{ report.review_id }}</code></dd>
+        <dt>스키마 버전</dt><dd>{{ report.schema_version }}</dd>
+        <dt>검토 방식</dt><dd>{{ "작성과 분리된 검토" if report.review_execution.mode == "independent" else "단일 검토" }}{{ bullet_list(report.review_execution.reviewers) }}</dd>
+      </dl>
+      {% for label, manifest in (("변경 산출물", report.snapshot.design_inputs.files), ("프로젝트 입력", report.snapshot.working_tree.files)) %}
+        {% if manifest %}
+          <h3>{{ label }}</h3>
+          <ul>{% for name, checksum in manifest|dictsort %}<li><code>{{ name }}</code> · <code>{{ checksum or "파일 없음" }}</code></li>{% endfor %}</ul>
+        {% endif %}
+      {% endfor %}
+    </details>
+  </section>
+
+  <section id="design" class="stack">
+    <h2>설계 개요</h2>
+    <p>{{ report.design.purpose }}</p>
+    <div class="comparison">
+      {% for side, title in (("as_is", "현재 시스템 (AS-IS)"), ("to_be", "제안된 설계 (TO-BE)")) %}
+        {% set item = report.design[side] %}
+        <article class="card stack"><h3>{{ title }}</h3><p>{{ item.structure }}</p>
+          {% if item.flow %}<ol>{% for step in item.flow %}<li>{{ step }}</li>{% endfor %}</ol>{% endif %}
+          {% if item.diagram is defined %}{{ diagram(item.diagram, "diagram-" ~ side) }}{% endif %}
+        </article>
+      {% endfor %}
+    </div>
+    {% if report.design.modules %}
+      <div class="table-wrap" tabindex="0" role="region" aria-label="모듈별 책임 비교">
+        <table class="matrix">
+          <thead><tr><th scope="col">모듈</th><th scope="col">현재 책임</th><th scope="col">제안된 책임</th></tr></thead>
+          <tbody>{% for item in report.design.modules %}<tr><th scope="row">{{ item.name }}</th><td>{{ item.as_is }}</td><td>{{ item.to_be }}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+    {% endif %}
+    <article class="card stack">
+      {% for key, label in (("requirements", "요구사항"), ("choices", "주요 설계 결정"), ("constraints", "제약"), ("out_of_scope", "변경 제외 범위")) %}
+        {% if report.design[key] %}<h3>{{ label }}</h3>{{ bullet_list(report.design[key]) }}{% endif %}
+      {% endfor %}
+      {{ references(report.design.evidence_ids) }}
+    </article>
+  </section>
+
+  <section id="matrix">
+    <h2>검토 매트릭스</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="영역별 검토 결과">
+      <table class="matrix">
+        <thead><tr><th scope="col">검토 영역</th><th scope="col">결과</th><th scope="col">판단 근거</th><th scope="col">발견 사항</th></tr></thead>
+        <tbody>
+          {% for row in report.review_matrix %}
+            <tr><th scope="row">{{ areas[row.area] }}</th><td><span class="badge {{ row.result }}">{{ results[row.result] }}</span></td>
+              <td>{{ row.rationale }}{{ references(row.evidence_ids) }}</td><td>{{ finding_links(row.finding_ids) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="findings">
+    <div class="heading"><h2>발견 사항</h2>{% if report.findings %}<span class="small" id="filter-count" aria-live="polite"></span>{% endif %}</div>
+    {% if report.findings %}
+      <form class="filters" id="finding-filters" hidden>
+        <label><span>심각도</span><select id="severity"><option value="">전체</option>{% for key, label in severities.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <label><span>검토 영역</span><select id="area"><option value="">전체</option>{% for key, label in areas.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <label><span>구현 차단 여부</span><select id="blocked"><option value="">전체</option><option value="yes">차단 사항</option><option value="no">진행 가능</option></select></label>
+      </form>
+      <p class="empty" id="no-matches" hidden>필터에 맞는 발견 사항이 없습니다.</p>
+      <div class="stack">
+        {% for item in report.findings %}
+          <details class="card finding" id="finding-{{ item.id }}" data-severity="{{ item.severity }}" data-area="{{ item.area }}" data-blocked="{{ 'yes' if item.blocks_implementation else 'no' }}">
+            <summary><span class="summary-title">
+              <span class="badge {{ item.severity }}">{{ severities[item.severity] }}</span>
+              <code>{{ item.id }}</code>{{ item.title }}
+              {% if item.blocks_implementation %}<span class="badge blocked">구현 차단</span>{% endif %}
+            </span></summary>
+            <div class="stack">
+              <p class="small">{{ areas[item.area] }} · {{ kinds[item.kind] }} · 확실성 {{ confidence[item.confidence] }}</p>
+              <p>{{ item.scenario }}</p>
+              <dl class="pairs">
+                <dt>영향</dt><dd>{{ item.impact }}</dd>
+                <dt>설계 내용</dt><dd>{{ item.design_detail }}</dd>
+                <dt>판단의 확실성</dt><dd>{{ item.confidence_reason }}</dd>
+                <dt>권장 해결 방법</dt><dd>{{ item.recommendation }}</dd>
+                <dt>트레이드오프</dt><dd>{{ item.trade_offs }}</dd>
+                {% if item.decision_ids %}
+                  <dt>사용자 결정</dt><dd>{% for id in item.decision_ids %}<a href="#decision-{{ id }}">{{ id }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</dd>
+                {% endif %}
+              </dl>
+              {% if item.diagram is defined %}{{ diagram(item.diagram, "diagram-finding-" ~ item.id) }}{% endif %}
+              {{ references(item.evidence_ids) }}
+            </div>
+          </details>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="card empty">이번 검토 범위에서 보고할 발견 사항이 없습니다. 검토 결과와 미확인 항목은 매트릭스에서 볼 수 있습니다.</p>
+    {% endif %}
+  </section>
+
+  <section id="alternatives" class="stack">
+    <h2>설계 대안과 트레이드오프</h2>
+    {% for group in report.alternatives %}
+      <div class="table-wrap" tabindex="0" role="region" aria-label="{{ group.topic }}">
+        <table class="options">
+          <caption>{{ group.topic }} · {{ finding_links(group.finding_ids) }}</caption>
+          <thead><tr><th scope="col">비교 기준</th>{% for option in group.options %}<th scope="col">{{ option.name }}</th>{% endfor %}</tr></thead>
+          <tbody>{% for key, label in alternative_labels.items() %}
+            <tr><th scope="row">{{ label }}</th>{% for option in group.options %}<td>{{ option[key] }}</td>{% endfor %}</tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="card empty">이번 리뷰에 기록한 대안 비교가 없습니다.</p>
+    {% endfor %}
+  </section>
+
+  <section id="decisions" class="stack">
+    <h2>사용자 결정</h2>
+    {% if report.decisions %}
+      <p class="small">체크하면 이 화면에서 검토한 항목을 표시합니다. 실제 승인과 설계 문서 수정은 별도 절차에서 이뤄집니다.</p>
+    {% endif %}
+    {% for item in report.decisions %}
+      <article class="card stack" id="decision-{{ item.id }}">
+        <label class="decision-check"><input type="checkbox"><span>{{ item.question }}</span></label>
+        <p>{{ item.reason }}</p>
+        <dl class="pairs">
+          {% for option in item.options %}
+            <dt>{{ option.name }}{% if option.id == item.recommended_option_id %} <span class="badge met">권장</span>{% endif %}</dt><dd>{{ option.impact }}</dd>
+          {% endfor %}
+          <dt>권장 이유</dt><dd>{{ item.recommendation_reason }}</dd>
+          <dt>결정 지연의 영향</dt><dd>{{ item.delay_risk }}</dd>
+          {% if item.finding_ids %}<dt>관련 발견 사항</dt><dd>{{ finding_links(item.finding_ids) }}</dd>{% endif %}
+        </dl>
+      </article>
+    {% else %}
+      <p class="card empty">구현 전 사용자 결정 사항이 없습니다.</p>
+    {% endfor %}
+  </section>
+
+  <section id="verification" class="stack">
+    <h2>검증</h2>
+    <h3>구현 후 검증 계획</h3>
+    {% if report.verification.plan %}
+      <div class="table-wrap" tabindex="0" role="region" aria-label="구현 후 검증 계획">
+        <table class="matrix">
+          <thead><tr><th scope="col">종류</th><th scope="col">시나리오</th><th scope="col">예상 결과</th></tr></thead>
+          <tbody>{% for item in report.verification.plan %}
+            <tr><th scope="row">{{ verification_kinds[item.kind] }}</th><td>{{ item.scenario }}</td>
+              <td>{{ item.expected }}{{ references(item.evidence_ids) }}{% if item.finding_ids %}<p>{{ finding_links(item.finding_ids) }}</p>{% endif %}</td>
+            </tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+    {% else %}<p class="card empty">기록된 구현 후 검증 계획이 없습니다.</p>{% endif %}
+    <h3>이번 리뷰에서 실제로 실행한 확인</h3>
+    {% for item in report.verification.runs %}
+      <article class="card stack"><p><code>{{ item.command }}</code></p>
+        <p class="small">{{ item.scope }} · 종료 코드 {{ item.exit_code }}</p><p>{{ item.observed }}</p>
+      </article>
+    {% else %}<p class="card empty">이번 설계 리뷰에서 실행한 테스트 기록이 없습니다.</p>{% endfor %}
+  </section>
+
+  <section id="evidence" class="stack">
+    <h2>근거와 한계</h2>
+    {% for item in report.limitations %}
+      <div class="card stack"><span class="badge">{{ limits[item.kind] }}</span><p>{{ item.detail }}</p><p class="small">{{ item.impact }}</p></div>
+    {% endfor %}
+    {% for entry in report.evidence %}
+      <details class="card" id="evidence-{{ entry.id }}">
+        <summary>{{ evidence_kinds[entry.kind] }} · {% if entry.path is defined %}<code>{{ entry.path }}{% if entry.line is defined %}:{{ entry.line }}{% endif %}</code>{% else %}<code>{{ entry.id }}</code>{% endif %}</summary>
+        <div class="stack">
+          <p>{{ entry.description }}</p>
+          {% if entry.symbol is defined %}<p><code>{{ entry.symbol }}</code></p>{% endif %}
+          {% if entry.excerpt is defined %}<pre tabindex="0"><code>{{ entry.excerpt }}</code></pre>{% endif %}
+        </div>
+      </details>
+    {% else %}<p class="card empty">등록된 근거가 없습니다.</p>{% endfor %}
+  </section>
+
+  {% if report.re_review is defined %}
+    <section class="stack" id="history">
+      <h2>재검토 이력</h2><p>이전 리뷰 <code>{{ report.re_review.previous_review_id }}</code> · {{ report.re_review.changes }}</p>
+      {% for item in report.re_review["items"] %}
+        <article class="card stack">
+          <p><span class="badge">{{ history_status[item.status] }}</span>
+          {% if item.previous_finding_id %}이전 <code>{{ item.previous_finding_id }}</code>{% endif %}
+          {% if item.finding_id %} · 현재 {{ finding_links([item.finding_id]) }}{% endif %}</p>
+          <p>{{ item.rationale }}</p>{{ references(item.evidence_ids) }}
+        </article>
+      {% endfor %}
+    </section>
+  {% endif %}
+</main>
+
+<footer><div class="wrap small">Design Review · <code>{{ report.change.id }}</code></div></footer>
+<script>
+(() => {
+  const themeControl = document.querySelector("#theme-control");
+  const theme = document.querySelector("#theme-select");
+  themeControl.hidden = false;
+  theme.addEventListener("change", () => {
+    if (theme.value === "system") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.dataset.theme = theme.value;
+  });
+
+  const form = document.querySelector("#finding-filters");
+  const cards = Array.from(document.querySelectorAll(".finding"));
+  const fields = form ? Array.from(form.querySelectorAll("select")) : [];
+  function filterFindings() {
+    let visible = 0;
+    for (const card of cards) {
+      card.hidden = !fields.every(field => field.value === "" || card.dataset[field.id] === field.value);
+      if (!card.hidden) visible += 1;
+    }
+    document.querySelector("#filter-count").textContent = `${visible}건 / 전체 ${cards.length}건`;
+    document.querySelector("#no-matches").hidden = visible !== 0;
+  }
+  if (form) {
+    form.hidden = false;
+    form.addEventListener("change", filterFindings);
+    filterFindings();
+  }
+
+  function revealLinkedCard() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (!(target instanceof HTMLDetailsElement)) return;
+    if (form && target.hidden) {
+      form.reset();
+      filterFindings();
+    }
+    target.open = true;
+    target.scrollIntoView({block: "start"});
+  }
+  window.addEventListener("hashchange", revealLinkedCard);
+  revealLinkedCard();
+})();
+</script>
+</body>
+</html>

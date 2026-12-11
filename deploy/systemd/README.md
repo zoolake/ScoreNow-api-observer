@@ -37,8 +37,9 @@ scorenow-auto-watch.service (계속 실행)
 
 ## API 설정 파일
 
-API 토큰은 Git 저장소와 `/opt/scorenow-api-observer` 안에 저장하지 않습니다. 다음
-경로를 root가 만들고 `scorenow` 그룹만 읽을 수 있게 관리합니다.
+Oracle VM에서 BETS API를 호출하는 서비스는 `EnvironmentFile`로 다음 파일을 읽습니다.
+이 파일은 `/opt/scorenow-api-observer` 밖에서 root가 만들고 `scorenow` 그룹만 읽을 수
+있게 관리합니다.
 
 ```text
 /etc/scorenow-api-observer/bets-api.env
@@ -102,9 +103,10 @@ TZ=Asia/Seoul systemd-analyze calendar '*-*-* 00:00:00 UTC'
 sudo systemctl daemon-reload
 ```
 
-설치와 문법 검증은 단위의 등록과 검토 절차입니다. BETS API를 호출하는 Auto-watch와
-Discovery는 실제 호출 승인을 받은 뒤 시작합니다. 디스코드 발행과 주기 점검은 운영
-웹훅 설정 및 발송 승인 후 각 타이머를 시작합니다.
+설치와 문법 검증은 서비스·타이머를 등록하고 설정을 확인하는 절차입니다. 시작하거나
+활성화하기 전에는 [필수 규칙](../../AGENTS.md#필수-규칙)의 승인 조건을 확인합니다.
+Auto-watch와 Discovery는 BETS API를 호출하며, 디스코드 발행과 주기 점검은 운영 웹훅
+설정과 발송 승인이 필요합니다.
 
 ## 재시작 정책
 
