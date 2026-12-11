@@ -68,7 +68,9 @@ flowchart LR
 
 ### 코드에서 관찰한 의존 방향
 
-BETS HTTP 전송은 `bets_api_client.py`에 모여 있고, 현재 앱에서 해당 함수를 호출하는 곳은 세 수집 경로다. 기능 패키지는 `cli.py`를 역으로 가져오지 않지만, 기능 간 의존은 있다. 예를 들어 웹 뷰어와 보고서는 Event View 저장 모델을 사용하고, 일간 보고서는 `auto_watch/status.py`의 기록 조회를 재사용한다. 이런 import 방향은 현재 구성이다. 동작 테스트 외에 모듈 의존 방향을 검사하는 전용 도구는 확인되지 않았다.
+BETS HTTP 전송은 `bets_api_client.py`에 모여 있고, 현재 앱에서 해당 함수를 호출하는 곳은 세 수집 경로다. 웹 뷰어와 보고서는 Event View 저장 모델을 사용하고, 일간 보고서는 `auto_watch/status.py`의 기록 조회를 재사용한다.
+
+`make import-check`는 기능 패키지와 타임라인에서 `cli.py`를 참조하는 경로, 타임라인 서버·뷰어에서 실시간 수집기 또는 BETS HTTP 클라이언트를 참조하는 경로를 검사한다. 직접·간접 의존 모두 [Import Linter 계약](pyproject.toml)으로 검사한다.
 
 ## 5. Cross-cutting Concerns
 
