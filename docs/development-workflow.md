@@ -18,6 +18,7 @@ OpenSpec을 기반으로 명세 및 변경 사항을 관리하고, Matt Pocock S
 | 8 | `code-review` 또는 [github-review-pr](../.agents/skills/github-review-pr/SKILL.md) | 로컬 변경은 `code-review`로, 제출한 PR은 새 채팅에서 `github-review-pr`로 구현 품질과 명세 충족 여부 검토 | 권장 |
 | 9 | `explain-changes` | 리뷰를 마친 구현의 변경 전후 동작과 검증 근거 설명 | 주요 변경에서 필요할 때만 |
 | 10 | `openspec-archive-change` | 정식 명세 반영 및 변경 완료 | 필수 |
+| 11 | [github-draft-pr](../.agents/skills/github-draft-pr/SKILL.md) | 보관 결과를 커밋·push하고 기존 PR의 최신 diff 확인 | 기존 PR이 있을 때 |
 
 제안서·명세·설계 문서를 작성한 뒤 주요 변경의 설계를 Apply 전에 `$review-design <change-id>`로 검토한다. 새 모듈의 도입, 기존 모듈의 책임 변경이나 재배치, 데이터·상태, 외부 연동, 공통 정책, 인증·권한 또는 호환성에 영향을 주는 변경을 검토한다. 작고 명확한 변경은 검토 범위를 줄이거나 검토를 생략할 수 있다. 설계나 관련 근거가 의미 있게 바뀌면 영향받은 판단을 다시 검토한다. 결과는 해당 변경의 `review/<review-id>/`에 저장한다.
 
@@ -43,6 +44,8 @@ $github-review-pr https://github.com/zoolake/ScoreNow-api-observer/pull/2
 `explain-changes`는 수집·저장 흐름, 상태 전이, 장애 복구, 기존 데이터 호환성 등이 달라지고 개발자가 변경 전후 동작과 검증 근거를 별도로 검토해야 할 때만 사용한다. 코드 리뷰와 리뷰에서 나온 수정·재검증을 마친 뒤 브리핑을 만든다. 문서나 설정 문구 수정처럼 리뷰와 테스트 결과로 설명이 충분한 변경은 브리핑을 생략하고 기존 보관 절차를 따른다.
 
 브리핑이 필요한 변경을 보관할 때는 변경 ID와 최종 구현 기준이 일치하고 최신 검증 결과를 반영한 브리핑을 재사용한다. 적합한 브리핑이 없으면 코드 리뷰와 재검증을 마친 뒤 생성하거나 갱신한다. 보관 확인 시 브리핑 경로와 남은 미검증 항목을 개발자에게 보여준다. 코드 리뷰나 재검증이 남아 있으면 해당 항목을 알린다.
+
+기존 PR이 있으면 보관 후 같은 작업 브랜치에서 `github-draft-pr`을 다시 호출한다. 현행 명세 반영과 변경 디렉터리의 아카이브 이동을 함께 커밋·push하고, 같은 PR의 최신 diff에 두 결과가 들어 있는지 확인한다.
 
 ## 2. 상황별 Skill 선택
 
