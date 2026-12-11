@@ -10,12 +10,14 @@ OpenSpec을 기반으로 명세 및 변경 사항을 관리하고, Matt Pocock S
 |---|---|---|---|
 | 1 | `understand-system` | 현재 시스템의 동작과 예외 처리 확인 | 현재 동작이 불명확할 때만 |
 | 2 | `openspec-explore` | 문제, 변경 방향, 대안 탐색 | 방향이 정해지지 않았을 때 |
-| 3 | `openspec-propose` | 변경 명세 및 작업 계획 작성 | 필수 |
-| 4 | `review-design` | 제안된 설계를 실제 코드와 대조하고 구현 전 문제와 결정 확인 | 주요 변경에서 실행 |
-| 5 | `openspec-apply-change` | TDD 기반 구현 | 필수 |
-| 6 | `code-review` | 구현 품질과 명세 충족 여부 검토 | 권장 |
-| 7 | `explain-changes` | 리뷰를 마친 구현의 변경 전후 동작과 검증 근거 설명 | 주요 변경에서 필요할 때만 |
-| 8 | `openspec-archive-change` | 정식 명세 반영 및 변경 완료 | 필수 |
+| 3 | [github-start-issue](../.agents/skills/github-start-issue/SKILL.md) | 요구사항 합의 후 이슈를 생성하거나 재사용하고, 연결된 브랜치에서 제안서 작성 시작 | GitHub 이슈로 진행할 때 |
+| 4 | `openspec-propose` | 변경 명세 및 작업 계획 작성 | 필수 |
+| 5 | `review-design` | 제안된 설계를 실제 코드와 대조하고 구현 전 문제와 결정 확인 | 주요 변경에서 실행 |
+| 6 | `openspec-apply-change` | TDD 기반 구현 | 필수 |
+| 7 | [github-draft-pr](../.agents/skills/github-draft-pr/SKILL.md) | 구현과 로컬 검증 후 변경을 커밋·push하고 draft PR 생성 또는 갱신 | GitHub PR로 제출할 때 |
+| 8 | `code-review` 또는 [github-review-pr](../.agents/skills/github-review-pr/SKILL.md) | 로컬 변경은 `code-review`로, 제출한 PR은 새 채팅에서 `github-review-pr`로 구현 품질과 명세 충족 여부 검토 | 권장 |
+| 9 | `explain-changes` | 리뷰를 마친 구현의 변경 전후 동작과 검증 근거 설명 | 주요 변경에서 필요할 때만 |
+| 10 | `openspec-archive-change` | 정식 명세 반영 및 변경 완료 | 필수 |
 
 제안서·명세·설계 문서를 작성한 뒤 주요 변경의 설계를 Apply 전에 `$review-design <change-id>`로 검토한다. 새 모듈의 도입, 기존 모듈의 책임 변경이나 재배치, 데이터·상태, 외부 연동, 공통 정책, 인증·권한 또는 호환성에 영향을 주는 변경을 검토한다. 작고 명확한 변경은 검토 범위를 줄이거나 검토를 생략할 수 있다. 설계나 관련 근거가 의미 있게 바뀌면 영향받은 판단을 다시 검토한다. 결과는 해당 변경의 `review/<review-id>/`에 저장한다.
 
@@ -24,6 +26,14 @@ Apply는 [OpenSpec 실행 지침](../openspec/config.yaml)에 따라 필요한 �
 새 작업 환경에서 `tdd` 등 Matt Pocock 스킬이 보이지 않으면 [Matt Pocock Skills 설치 안내](https://github.com/mattpocock/skills#installation-30-second-setup)에 따라 사용하는 에이전트에 설치한다. 프로젝트에 설치한 Matt Pocock 스킬은 `.agents/skills/`에 로컬로 유지한다.
 
 ### 코드 리뷰와 검증
+
+PR을 독립적으로 검토하려면 이 저장소에서 새 채팅을 열고 `github-draft-pr`이 반환한 리뷰 명령 한 줄을 입력한다. PR #2를 검토하는 예시는 다음과 같다.
+
+```text
+$github-review-pr https://github.com/zoolake/ScoreNow-api-observer/pull/2
+```
+
+리뷰어는 URL에서 연결 이슈와 PR의 base/head SHA를 확인하고, 해당 diff를 이슈 완료 기준과 관련 OpenSpec에 대조한다. 발견 사항, 검토한 head SHA와 미검증 항목은 새 채팅에 보고한다. 수정이 필요하면 작업 브랜치에서 수정·재검증한 뒤 `github-draft-pr`로 같은 PR을 갱신하고 최신 커밋을 다시 검토한다.
 
 - 커밋된 변경이 있으면 `code-review`에 구현 시작 전 커밋과 해당 OpenSpec 변경 명세 경로를 전달한다. 스테이징된 변경, 스테이징하지 않은 변경, Git 미추적 새 파일이 검토 범위에 포함되면 함께 확인한다. 커밋 간 변경 내역이 비어 있으면 이 범위를 직접 읽고 코드 품질과 명세 충족 여부를 검토한다.
 - 진행 중인 변경이 수정하는 요구사항은 해당 변경 명세를, 그 밖의 요구사항은 [현행 명세](../openspec/specs/)를 기준으로 검증한다. 명세 누락의 영향이 큰 변경에서 `openspec-verify-change`를 사용할 수 있으면 별도 검증한다. 스킬을 사용할 수 없으면 관련 요구사항과 시나리오를 구현 및 테스트 근거에 직접 대조하고, 검증 결과와 남은 항목을 기록한다.
