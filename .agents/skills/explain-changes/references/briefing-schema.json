@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Human Understanding Report",
+  "description": "briefing.json v1. 경로는 저장소 기준으로 기록한다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "title", "change_id", "generated_at", "comparison", "sources", "scope_notes", "overview", "behavior", "architecture", "code", "verification", "knowledge_check"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "title": { "$ref": "#/$defs/text" },
+    "change_id": { "$ref": "#/$defs/text" },
+    "generated_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "comparison": { "$ref": "#/$defs/comparison" },
+    "sources": { "$ref": "#/$defs/locations" },
+    "scope_notes": { "$ref": "#/$defs/findings" },
+    "overview": { "$ref": "#/$defs/overview" },
+    "behavior": { "$ref": "#/$defs/behavior" },
+    "architecture": { "$ref": "#/$defs/architecture" },
+    "code": { "$ref": "#/$defs/code" },
+    "verification": { "$ref": "#/$defs/verification" },
+    "knowledge_check": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question", "answer", "explanation", "evidence"],
+        "properties": {
+          "question": { "$ref": "#/$defs/text" },
+          "answer": { "$ref": "#/$defs/text" },
+          "explanation": { "$ref": "#/$defs/text" },
+          "evidence": { "$ref": "#/$defs/locations" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "git_oid": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
+    "count": { "type": ["integer", "null"], "minimum": 0, "description": "확정할 수 없으면 null을 사용한다." },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "revision"],
+      "dependentRequired": { "end_line": ["line"] },
+      "properties": {
+        "path": { "$ref": "#/$defs/text" },
+        "revision": { "enum": ["base", "target", "working_tree"] },
+        "line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "symbol": { "$ref": "#/$defs/text" },
+        "label": { "$ref": "#/$defs/text" }
+      }
+    },
+    "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "title", "detail", "evidence"],
+      "properties": {
+        "kind": { "enum": ["fact", "inference", "suggestion", "unknown"] },
+        "title": { "$ref": "#/$defs/text" },
+        "detail": { "$ref": "#/$defs/text" },
+        "evidence": { "$ref": "#/$defs/locations" }
+      },
+      "if": { "properties": { "kind": { "enum": ["fact", "inference"] } } },
+      "then": { "properties": { "evidence": { "minItems": 1 } } }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "base", "target", "summary"],
+      "properties": {
+        "kind": { "enum": ["commits", "working_tree"] },
+        "base": { "$ref": "#/$defs/git_oid" },
+        "target": { "$ref": "#/$defs/git_oid", "description": "작업 트리 비교인 경우 작업 트리의 기준 HEAD." },
+        "diff_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "summary": { "$ref": "#/$defs/text", "description": "선택 이유와 범위를 적고, 작업 트리인 경우 패치 해시 계산 방법도 적는다." }
+      },
+      "if": { "properties": { "kind": { "const": "working_tree" } } },
+      "then": { "required": ["diff_sha256"] }
+    },
+    "comparison_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["topic", "before", "after", "evidence"],
+      "properties": {
+        "topic": { "$ref": "#/$defs/text" },
+        "before": { "$ref": "#/$defs/text" },
+        "after": { "$ref": "#/$defs/text" },
+        "evidence": { "$ref": "#/$defs/locations" }
+      }
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose", "stats", "files", "highlights", "comparison", "risks"],
+      "properties": {
+        "purpose": { "$ref": "#/$defs/finding" },
+        "stats": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["files", "additions", "deletions"],
+          "properties": {
+            "files": { "$ref": "#/$defs/count" },
+            "additions": { "$ref": "#/$defs/count" },
+            "deletions": { "$ref": "#/$defs/count" }
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "status", "additions", "deletions"],
+            "properties": {
+              "path": { "$ref": "#/$defs/text" },
+              "previous_path": { "$ref": "#/$defs/text" },
+              "status": { "enum": ["added", "modified", "deleted", "renamed", "copied", "other"] },
+              "additions": { "$ref": "#/$defs/count" },
+              "deletions": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "highlights": { "$ref": "#/$defs/findings" },
+        "comparison": { "type": "array", "items": { "$ref": "#/$defs/comparison_row" } },
+        "risks": { "$ref": "#/$defs/findings" }
+      }
+    },
+    "behavior": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["flow", "exceptions", "policies", "impacts"],
+      "properties": {
+        "flow": { "$ref": "#/$defs/findings" },
+        "exceptions": { "type": "array", "items": { "$ref": "#/$defs/comparison_row" } },
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "before", "after", "default", "location", "storage", "evidence"],
+            "properties": {
+              "name": { "$ref": "#/$defs/text" },
+              "before": { "$ref": "#/$defs/text" },
+              "after": { "$ref": "#/$defs/text" },
+              "default": { "$ref": "#/$defs/text" },
+              "location": { "$ref": "#/$defs/text" },
+              "storage": { "enum": ["code", "config", "mixed", "unknown", "not_applicable"] },
+              "evidence": { "$ref": "#/$defs/locations" }
+            }
+          }
+        },
+        "impacts": { "$ref": "#/$defs/findings" }
+      }
+    },
+    "diagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "nodes", "edges"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "nodes": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "row", "column"],
+            "properties": {
+              "id": { "$ref": "#/$defs/text" },
+              "label": { "allOf": [{ "$ref": "#/$defs/text" }, { "maxLength": 44 }] },
+              "row": { "type": "integer", "minimum": 0, "maximum": 3 },
+              "column": { "type": "integer", "minimum": 0, "maximum": 2 }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to", "label"],
+            "properties": {
+              "from": { "$ref": "#/$defs/text" },
+              "to": { "$ref": "#/$defs/text" },
+              "label": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after", "modules", "decisions", "principles", "tradeoffs"],
+      "properties": {
+        "before": { "$ref": "#/$defs/diagram" },
+        "after": { "$ref": "#/$defs/diagram" },
+        "modules": { "type": "array", "items": { "$ref": "#/$defs/comparison_row" } },
+        "decisions": { "$ref": "#/$defs/findings" },
+        "principles": { "$ref": "#/$defs/findings" },
+        "tradeoffs": { "$ref": "#/$defs/findings" }
+      }
+    },
+    "snippet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["location", "text"],
+      "properties": {
+        "location": {
+          "allOf": [
+            { "$ref": "#/$defs/location" },
+            { "required": ["line", "end_line"] }
+          ]
+        },
+        "text": { "$ref": "#/$defs/text" }
+      }
+    },
+    "code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["highlights", "quality"],
+      "properties": {
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "reason", "before", "after"],
+            "properties": {
+              "title": { "$ref": "#/$defs/text" },
+              "reason": { "$ref": "#/$defs/finding" },
+              "before": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "allOf": [{ "$ref": "#/$defs/snippet" }, { "properties": { "location": { "properties": { "revision": { "const": "base" } } } } }] }
+                ]
+              },
+              "after": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "allOf": [{ "$ref": "#/$defs/snippet" }, { "properties": { "location": { "properties": { "revision": { "enum": ["target", "working_tree"] } } } } }] }
+                ]
+              }
+            },
+            "anyOf": [{ "properties": { "before": { "type": "object" } } }, { "properties": { "after": { "type": "object" } } }]
+          }
+        },
+        "quality": { "$ref": "#/$defs/findings" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirements", "runs", "gaps", "risks"],
+      "properties": {
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requirement", "implementation", "tests", "detail", "evidence"],
+            "properties": {
+              "requirement": { "$ref": "#/$defs/text" },
+              "implementation": { "enum": ["met", "partial", "unmet", "unknown"] },
+              "tests": { "enum": ["passed", "failed", "partial", "unverified", "not_applicable"] },
+              "detail": { "$ref": "#/$defs/text" },
+              "evidence": { "$ref": "#/$defs/locations" }
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command", "target", "status", "exit_code", "result"],
+            "properties": {
+              "command": { "$ref": "#/$defs/text" },
+              "target": { "$ref": "#/$defs/text" },
+              "status": { "enum": ["passed", "failed", "not_run", "blocked"] },
+              "exit_code": { "type": ["integer", "null"] },
+              "result": { "$ref": "#/$defs/text" }
+            },
+            "allOf": [
+              { "if": { "properties": { "status": { "const": "passed" } } }, "then": { "properties": { "exit_code": { "const": 0 } } } },
+              { "if": { "properties": { "status": { "const": "failed" } } }, "then": { "properties": { "exit_code": { "type": "integer", "not": { "const": 0 } } } } },
+              { "if": { "properties": { "status": { "enum": ["not_run", "blocked"] } } }, "then": { "properties": { "exit_code": { "type": "null" } } } }
+            ]
+          }
+        },
+        "gaps": { "$ref": "#/$defs/findings" },
+        "risks": { "$ref": "#/$defs/findings" }
+      }
+    }
+  }
+}

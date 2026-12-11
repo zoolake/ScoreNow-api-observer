@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Design Review Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "review_id", "change", "snapshot", "review_execution", "overview", "design", "review_matrix", "findings", "alternatives", "decisions", "verification", "evidence", "limitations"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "review_id": { "$ref": "#/$defs/id" },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" }
+      }
+    },
+    "snapshot": { "$ref": "#/$defs/snapshot" },
+    "review_execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "reviewers"],
+      "properties": {
+        "mode": { "enum": ["single", "independent"] },
+        "reviewers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "verdict", "rationale", "conclusions"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/text" },
+        "verdict": { "enum": ["ready", "ready_after_revision", "resolve_before_implementation", "insufficient_information"] },
+        "rationale": { "$ref": "#/$defs/text" },
+        "conclusions": { "$ref": "#/$defs/texts", "minItems": 1 }
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose", "requirements", "constraints", "out_of_scope", "as_is", "to_be", "choices", "modules", "evidence_ids"],
+      "properties": {
+        "purpose": { "$ref": "#/$defs/text" },
+        "requirements": { "$ref": "#/$defs/texts" },
+        "constraints": { "$ref": "#/$defs/texts" },
+        "out_of_scope": { "$ref": "#/$defs/texts" },
+        "as_is": { "$ref": "#/$defs/design_side" },
+        "to_be": { "$ref": "#/$defs/design_side" },
+        "choices": { "$ref": "#/$defs/texts" },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "as_is", "to_be"],
+            "properties": {
+              "name": { "$ref": "#/$defs/text" },
+              "as_is": { "$ref": "#/$defs/text" },
+              "to_be": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "evidence_ids": { "$ref": "#/$defs/ids" }
+      }
+    },
+    "review_matrix": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["area", "result", "rationale", "evidence_ids", "finding_ids"],
+        "properties": {
+          "area": { "$ref": "#/$defs/area" },
+          "result": { "enum": ["met", "improve", "unmet", "unverified", "not_applicable"] },
+          "rationale": { "$ref": "#/$defs/text" },
+          "evidence_ids": { "$ref": "#/$defs/ids" },
+          "finding_ids": { "$ref": "#/$defs/ids" }
+        },
+        "if": { "properties": { "result": { "enum": ["met", "improve", "unmet"] } } },
+        "then": { "properties": { "evidence_ids": { "minItems": 1 } } }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "alternatives": { "type": "array", "items": { "$ref": "#/$defs/alternative_group" } },
+    "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } },
+    "verification": { "$ref": "#/$defs/verification" },
+    "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "detail", "impact"],
+        "properties": {
+          "kind": { "enum": ["missing", "unverified", "assumption"] },
+          "detail": { "$ref": "#/$defs/text" },
+          "impact": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "re_review": { "$ref": "#/$defs/re_review" }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$" },
+    "ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nullable_sha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+    "files": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/text" },
+      "additionalProperties": { "$ref": "#/$defs/nullable_sha256" }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "analyzed_at", "commit", "working_tree", "design_inputs"],
+      "properties": {
+        "kind": { "enum": ["project", "synthetic"] },
+        "analyzed_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$" },
+        "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "working_tree": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dirty", "sha256", "files"],
+          "properties": {
+            "dirty": { "type": "boolean" },
+            "sha256": { "$ref": "#/$defs/nullable_sha256" },
+            "files": { "$ref": "#/$defs/files" }
+          },
+          "if": { "properties": { "dirty": { "const": false } } },
+          "then": { "properties": { "sha256": { "type": "null" } } },
+          "else": { "properties": { "sha256": { "$ref": "#/$defs/sha256" } } }
+        },
+        "design_inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sha256", "files"],
+          "properties": {
+            "sha256": { "$ref": "#/$defs/sha256" },
+            "files": { "$ref": "#/$defs/files" }
+          }
+        }
+      },
+      "if": { "properties": { "kind": { "const": "project" } } },
+      "then": { "properties": { "commit": { "type": "string" } } }
+    },
+    "area": {
+      "enum": ["requirements", "architecture", "complexity", "configuration", "reliability", "data_integrity", "security_operability", "testability", "compatibility"]
+    },
+    "diagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "description", "nodes", "edges"],
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "nodes": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "label", "row", "column"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "label": { "$ref": "#/$defs/text", "maxLength": 64 },
+              "row": { "type": "integer", "minimum": 0, "maximum": 19 },
+              "column": { "type": "integer", "minimum": 0, "maximum": 3 }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["from", "to", "label"],
+            "properties": {
+              "from": { "$ref": "#/$defs/id" },
+              "to": { "$ref": "#/$defs/id" },
+              "label": { "$ref": "#/$defs/text", "maxLength": 48 }
+            }
+          }
+        }
+      }
+    },
+    "design_side": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["structure", "flow"],
+      "properties": {
+        "structure": { "$ref": "#/$defs/text" },
+        "flow": { "$ref": "#/$defs/texts" },
+        "diagram": { "$ref": "#/$defs/diagram" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "area", "kind", "severity", "confidence", "confidence_reason", "blocks_implementation", "design_detail", "scenario", "impact", "recommendation", "trade_offs", "decision_ids", "evidence_ids"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "area": { "$ref": "#/$defs/area" },
+        "kind": { "enum": ["defect", "risk", "suggestion"] },
+        "severity": { "enum": ["critical", "high", "medium", "low"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "confidence_reason": { "$ref": "#/$defs/text" },
+        "blocks_implementation": { "type": "boolean" },
+        "design_detail": { "$ref": "#/$defs/text" },
+        "scenario": { "$ref": "#/$defs/text" },
+        "impact": { "$ref": "#/$defs/text" },
+        "recommendation": { "$ref": "#/$defs/text" },
+        "trade_offs": { "$ref": "#/$defs/text" },
+        "decision_ids": { "$ref": "#/$defs/ids" },
+        "evidence_ids": { "$ref": "#/$defs/ids", "minItems": 1 },
+        "diagram": { "$ref": "#/$defs/diagram" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "severity": { "const": "low" } } },
+          "then": { "properties": { "blocks_implementation": { "const": false } } }
+        }
+      ]
+    },
+    "alternative_group": {
+      "type": "object", "additionalProperties": false, "required": ["id", "topic", "finding_ids", "options"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "topic": { "$ref": "#/$defs/text" },
+        "finding_ids": { "$ref": "#/$defs/ids", "minItems": 1 },
+        "options": {
+          "type": "array", "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "approach", "requirement_fit", "advantages", "disadvantages", "implementation_cost", "scope", "complexity", "maintenance", "testability", "remaining_risk"],
+            "properties": {
+              "name": { "$ref": "#/$defs/text" },
+              "approach": { "$ref": "#/$defs/text" },
+              "requirement_fit": { "$ref": "#/$defs/text" },
+              "advantages": { "$ref": "#/$defs/text" },
+              "disadvantages": { "$ref": "#/$defs/text" },
+              "implementation_cost": { "$ref": "#/$defs/text" },
+              "scope": { "$ref": "#/$defs/text" },
+              "complexity": { "$ref": "#/$defs/text" },
+              "maintenance": { "$ref": "#/$defs/text" },
+              "testability": { "$ref": "#/$defs/text" },
+              "remaining_risk": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "reason", "options", "recommended_option_id", "recommendation_reason", "delay_risk", "finding_ids"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "question": { "$ref": "#/$defs/text" },
+        "reason": { "$ref": "#/$defs/text" },
+        "options": {
+          "type": "array", "minItems": 2,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "name", "impact"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "name": { "$ref": "#/$defs/text" },
+              "impact": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "recommended_option_id": { "$ref": "#/$defs/id" },
+        "recommendation_reason": { "$ref": "#/$defs/text" },
+        "delay_risk": { "$ref": "#/$defs/text" },
+        "finding_ids": { "$ref": "#/$defs/ids" }
+      }
+    },
+    "verification": {
+      "type": "object", "additionalProperties": false, "required": ["plan", "runs"],
+      "properties": {
+        "plan": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "scenario", "expected", "finding_ids", "evidence_ids"],
+            "properties": {
+              "kind": { "enum": ["requirement", "failure_recovery", "boundary", "regression", "integration", "architecture"] },
+              "scenario": { "$ref": "#/$defs/text" },
+              "expected": { "$ref": "#/$defs/text" },
+              "finding_ids": { "$ref": "#/$defs/ids" },
+              "evidence_ids": { "$ref": "#/$defs/ids" }
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["command", "exit_code", "observed", "scope"],
+            "properties": {
+              "command": { "$ref": "#/$defs/text" },
+              "exit_code": { "type": "integer" },
+              "observed": { "$ref": "#/$defs/text" },
+              "scope": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "description"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["proposal", "design", "spec", "tasks", "code", "test_source", "architecture", "principle", "adr", "config", "prior_report", "user_decision"] },
+        "description": { "$ref": "#/$defs/text" },
+        "path": { "$ref": "#/$defs/text" },
+        "line": { "type": "integer", "minimum": 1 },
+        "symbol": { "$ref": "#/$defs/text" },
+        "excerpt": { "$ref": "#/$defs/text" }
+      },
+      "dependentRequired": {
+        "line": ["path"],
+        "symbol": ["path"],
+        "excerpt": ["path"]
+      }
+    },
+    "re_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["previous_review_id", "previous_finding_ids", "changes", "items"],
+      "properties": {
+        "previous_review_id": { "$ref": "#/$defs/id" },
+        "previous_finding_ids": { "$ref": "#/$defs/ids" },
+        "changes": { "$ref": "#/$defs/text" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "previous_finding_id", "finding_id", "rationale", "evidence_ids"],
+            "properties": {
+              "status": { "enum": ["resolved", "partially_resolved", "unresolved", "risk_accepted", "not_applicable", "new"] },
+              "previous_finding_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+              "finding_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+              "rationale": { "$ref": "#/$defs/text" },
+              "evidence_ids": { "$ref": "#/$defs/ids", "minItems": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

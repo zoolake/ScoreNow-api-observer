@@ -1,6 +1,5 @@
 .venv/
 .env
-/AGENTS.md
 
 __pycache__/
 *.py[cod]
@@ -14,6 +13,7 @@ data/*.duckdb
 
 reports/*
 !reports/.gitkeep
+openspec/changes/**/review/**/design-review.html
 
 data/metadata/*
 !data/metadata/.gitkeep
@@ -43,5 +43,12 @@ data/metrics/*
 
 .DS_Store
 
-.agents/
+# Keep only project-owned skills in Git.
+/.agents/skills/*
+!/.agents/skills/explain-changes/
+!/.agents/skills/github-start-issue/
+!/.agents/skills/github-draft-pr/
+!/.agents/skills/github-review-pr/
+!/.agents/skills/review-design/
+!/.agents/skills/understand-system/
 skills-lock.json
