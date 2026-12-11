@@ -84,14 +84,9 @@ $github-review-pr https://github.com/zoolake/ScoreNow-api-observer/pull/2
 
 ### 개발 검사
 
-코드를 수정하기 전에 아래 검사로 현재 Ruff, Pyright, pytest 결과를 확인하고 짧게 요약한다. 파일을 수정한 뒤에는 변경 범위와 위험에 맞는 검사를 실행하고 결과를 알린다.
+코드를 수정하기 전에 `make check`로 Ruff 검사·포맷, Pyright, pytest 결과를 확인하고 짧게 요약한다. 수정 후에는 변경 범위와 위험에 맞는 검사를 실행해 결과를 알린다. 개별 실행 대상은 `make lint`, `make format-check`, `make typecheck`, `make test`다.
 
-```bash
-uv run ruff check .
-uv run ruff format --check src tests
-uv run pyright
-uv run pytest
-```
+GitHub Actions의 `python-checks`도 `.python-version`과 `uv.lock`으로 환경을 준비한 뒤 `make check`를 실행한다.
 
 `uv` 캐시 권한 문제로 실행이 막히면 해당 도구를 `.venv/bin`에서 직접 실행하고 그 사실을 알린다. Pyright의 대체 명령은 `.venv/bin/pyright --pythonversion 3.14`다. `respx` 기반 HTTP 테스트는 사용자가 다시 요청하기 전까지 추가하지 않는다.
 
