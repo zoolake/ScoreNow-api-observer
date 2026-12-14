@@ -10,8 +10,8 @@ OpenSpec을 기반으로 명세 및 변경 사항을 관리하고, Matt Pocock S
 |---|---|---|---|
 | 1 | `understand-system` | 현재 시스템의 동작과 예외 처리 확인 | 현재 동작이 불명확할 때만 |
 | 2 | `openspec-explore` | 문제, 변경 방향, 대안 탐색 | 방향이 정해지지 않았을 때 |
-| 3 | [github-start-issue](../.agents/skills/github-start-issue/SKILL.md) | 요구사항 합의 후 이슈를 생성하거나 재사용하고, 연결된 브랜치에서 제안서 작성 시작 | GitHub 이슈로 진행할 때 |
-| 4 | `openspec-propose` | 변경 명세 및 작업 계획 작성 | 필수 |
+| 3 | [github-start-issue](../.agents/skills/github-start-issue/SKILL.md) | 합의한 요구사항과 완료 기준으로 이슈를 생성하거나 재사용하고, 연결된 작업 브랜치를 준비한다 | GitHub 이슈로 진행할 때 |
+| 4 | `openspec-propose` | 제안서, 변경 명세, 설계 문서, 작업 계획 작성 | 필수 |
 | 5 | `review-design` | 제안된 설계를 실제 코드와 대조하고 구현 전 문제와 결정 확인 | 주요 변경에서 실행 |
 | 6 | `openspec-apply-change` | TDD 기반 구현 | 필수 |
 | 7 | [github-draft-pr](../.agents/skills/github-draft-pr/SKILL.md) | 구현과 로컬 검증 후 변경을 커밋·push하고 draft PR 생성 또는 갱신 | GitHub PR로 제출할 때 |
@@ -19,6 +19,8 @@ OpenSpec을 기반으로 명세 및 변경 사항을 관리하고, Matt Pocock S
 | 9 | `explain-changes` | 리뷰를 마친 구현의 변경 전후 동작과 검증 근거 설명 | 주요 변경에서 필요할 때만 |
 | 10 | `openspec-archive-change` | 정식 명세 반영 및 변경 완료 | 필수 |
 | 11 | [github-draft-pr](../.agents/skills/github-draft-pr/SKILL.md) | 보관 결과를 커밋·push하고 기존 PR의 최신 diff 확인 | 기존 PR이 있을 때 |
+
+기존 이슈가 있거나 요구사항과 완료 기준에 이미 합의했다면 3단계에서 작업 브랜치를 준비한 뒤 4단계를 진행한다. 새 이슈의 완료 기준을 OpenSpec에서 구체화해야 한다면 변경 방향에 합의한 뒤 4단계를 먼저 진행한다. 완료 기준이 정리되면 3단계에서 이슈와 작업 브랜치를 연결하고 같은 OpenSpec 변경을 이어간다.
 
 제안서·명세·설계 문서를 작성한 뒤 주요 변경의 설계를 Apply 전에 `$review-design <change-id>`로 검토한다. 새 모듈의 도입, 기존 모듈의 책임 변경이나 재배치, 데이터·상태, 외부 연동, 공통 정책, 인증·권한 또는 호환성에 영향을 주는 변경을 검토한다. 작고 명확한 변경은 검토 범위를 줄이거나 검토를 생략할 수 있다. 설계나 관련 근거가 의미 있게 바뀌면 영향받은 판단을 다시 검토한다. 결과는 해당 변경의 `review/<review-id>/`에 저장한다.
 
