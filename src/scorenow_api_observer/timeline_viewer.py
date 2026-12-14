@@ -17,6 +17,7 @@ from scorenow_api_observer.event_view.storage import (
     METADATA_DIRECTORY,
     OBSERVATION_DIRECTORY,
     RAW_DATA_DIRECTORY,
+    capture_file_name,
     find_event_observation_paths_for_event,
     load_capture_metadata,
     load_event_observation,
@@ -34,6 +35,7 @@ from scorenow_api_observer.reporting.timeline_config import load_timeline_fields
 from scorenow_api_observer.sport_config import load_sport_codes_by_id
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+_CAPTURE_REFERENCE_MISMATCH = "선택한 수집 건과 저장 기록의 참조가 일치하지 않습니다."
 
 
 class InvalidTimelineIdError(ValueError):
@@ -233,7 +235,7 @@ def _load_snapshot(
 
     def check_filename(path: Path) -> None:
         if require_matching_capture and path.name != filename:
-            raise ValueError("선택한 수집 건과 저장 기록의 참조가 일치하지 않습니다.")
+            raise ValueError(_CAPTURE_REFERENCE_MISMATCH)
 
     path = resolve_archive_path(
         OBSERVATION_DIRECTORY / event_id / filename, OBSERVATION_DIRECTORY
@@ -262,14 +264,23 @@ def _load_snapshot(
     )
     if metadata.captured_at.utcoffset() is None:
         raise ValueError("저장 기록의 수집 시각에 시간대가 없습니다.")
+    captured_at = metadata.captured_at.astimezone(UTC)
     raw_path = resolve_archive_path(Path(metadata.raw_file_path), RAW_DATA_DIRECTORY)
+    if require_matching_capture:
+        capture_date = captured_at.date().isoformat()
+        if (
+            filename != capture_file_name(captured_at)
+            or metadata_path.parent != METADATA_DIRECTORY.resolve() / capture_date
+            or raw_path.parent != RAW_DATA_DIRECTORY.resolve() / capture_date
+        ):
+            raise ValueError(_CAPTURE_REFERENCE_MISMATCH)
     event_data = extract_observed_event(
         observation=observation, response_json=read_json(raw_path)
     )
     return SnapshotCapture(
         event_id=event_id,
         snapshot_id=snapshot_id,
-        captured_at=metadata.captured_at.astimezone(UTC),
+        captured_at=captured_at,
         raw_response=read_bytes(raw_path),
         event_data=event_data,
     )

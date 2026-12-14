@@ -404,6 +404,39 @@ def test_forwarding_accepts_legacy_metadata_with_matching_references(
     assert len(scorenow_receiver.requests) == 1
 
 
+@pytest.mark.parametrize("misplaced", ["metadata", "raw", "both"])
+def test_forwarding_rejects_same_named_files_in_another_capture_date(
+    forwarding_snapshots, timeline_server, scorenow_receiver, misplaced
+):
+    observation, metadata, raw = forwarding_snapshots[2]
+    fields = json.loads(metadata.read_bytes())
+    if misplaced in {"raw", "both"}:
+        misplaced_raw = raw.parent.with_name("2026-10-28") / raw.name
+        misplaced_raw.parent.mkdir()
+        misplaced_raw.write_bytes(raw.read_bytes())
+        fields["raw_file_path"] = str(misplaced_raw)
+    if misplaced == "both":
+        fields["captured_at"] = "2026-10-28T11:33:00Z"
+    if misplaced in {"metadata", "both"}:
+        metadata = metadata.parent.with_name("2026-10-28") / metadata.name
+        metadata.parent.mkdir()
+        reference = json.loads(observation.read_bytes())
+        reference["capture_metadata_file_path"] = str(metadata)
+        observation.write_text(json.dumps(reference))
+    metadata.write_text(json.dumps(fields))
+
+    status, body = _get_json(
+        f"/api/events/1324/snapshots/{observation.stem}/send",
+        method="POST",
+        origin="http://127.0.0.1:18765",
+        server=timeline_server,
+    )
+
+    assert status == 422
+    assert "선택한 수집 건과" in json.loads(body)["error"]
+    assert scorenow_receiver.requests == []
+
+
 def test_forwarding_action_is_available_only_when_configured(timeline_server):
     assert b'id="send-snapshot"' in _get_json("/", server=timeline_server)[1]
     # 서버 시작 시 렌더링하는 화면은 설정 없이 따로 실행해서 확인합니다.
@@ -426,14 +459,16 @@ def test_forwarding_sends_the_third_batch_and_metadata_without_writing_archive(
 ):
     monkeypatch.delenv("BETS_API_TOKEN", raising=False)
     monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: pytest.fail("유료 API 호출"))
+    snapshot, metadata, _ = forwarding_snapshots[2]
+    fields = json.loads(metadata.read_bytes())
+    fields["captured_at"] = "2026-10-28T01:33:00+14:00"
+    metadata.write_text(json.dumps(fields))
     _rebuild_game_list()
     original_files = {
         path: (path.stat().st_mtime_ns, path.read_bytes())
         for path in Path("data").rglob("*")
         if path.is_file()
     }
-    snapshot, _, _ = forwarding_snapshots[2]
-
     status, body = _get_json(
         f"/api/events/1324/snapshots/{snapshot.stem}/send",
         method="POST",
