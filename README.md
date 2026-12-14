@@ -861,6 +861,32 @@ VM에서 SSH 포트 포워딩이 허용돼 있으면, 자신의 컴퓨터에서 
 ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 VM_SSH_TARGET
 ```
 
+#### ScoreNow 테스트 경기에 스냅샷 전송
+
+기본 실행은 조회 전용입니다. **테스트 경기에 적용**을 쓰려면 `--scorenow-test-url`에
+뷰어를 실행하는 시스템에서 접속 가능한 테스트용 수신 API의 전체 URL을 지정합니다.
+로컬에서 실행할 때는 `SCORENOW_TEST_URL`에 로컬 수신 주소를 넣습니다.
+
+```bash
+uv run observer serve-timeline --scorenow-test-url "$SCORENOW_TEST_URL"
+```
+
+Oracle VM에서는 개발·테스트 수신 주소를 지정해 뷰어를 실행합니다.
+
+```bash
+sudo -u scorenow -H sh -c 'cd /opt/scorenow-api-observer && exec .venv/bin/observer serve-timeline --scorenow-test-url "$1"' sh "$SCORENOW_TEST_URL"
+```
+
+PC의 `8765`가 이미 사용 중이면 `ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 VM_SSH_TARGET`
+으로 연결하고 브라우저에서 `http://127.0.0.1:18765`를 엽니다. 수신 API는 전송된
+BETS 경기 ID를 테스트 경기와 연결해 해당 경기만 적용합니다.
+
+연결·쓰기·읽기 등 HTTP 단계별 제한은 5초이고, 요청을 시작해 응답 본문을 모두
+받기까지의 전체 제한은 15초입니다. 응답이 유실되거나 제한 시간을 넘기면 화면에
+**적용 여부 확인 불가**가 표시됩니다. 다시 적용하기 전에 화면에 표시된 BETS 경기 ID와
+스냅샷 ID로 테스트 경기 연결 정보와 ScoreNow 수신 기록을 확인합니다. 응답을 기다리는
+동안에는 해당 스냅샷의 적용 버튼이 비활성화됩니다.
+
 날짜별 경기 목록의 Oracle VM 전후 측정값과 재측정 방법은
 [Event View 경기 목록 성능](docs/event-view-game-list-performance.md)에 정리했습니다.
 
