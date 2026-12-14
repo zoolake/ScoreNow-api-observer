@@ -73,6 +73,9 @@ button:disabled { color: #67788a; cursor: default; background: #f6f8fb; }
 .step-buttons button { min-height: 32px; font-size: .85rem; }
 .detail-content { padding: 16px; min-height: 320px; }
 .detail-status { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.snapshot-forwarding { margin-bottom: 16px; }
+.snapshot-forwarding button { min-height: 32px; font-size: .85rem; }
+.snapshot-forwarding p:not(:empty) { margin-top: 8px; }
 .capture-metadata { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 18px; font-size: .9rem; }
 .capture-metadata code { color: var(--muted); overflow-wrap: anywhere; }
 .changes { margin-bottom: 20px; }

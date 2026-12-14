@@ -1646,18 +1646,23 @@ def serve_timeline(
     port: int = typer.Option(
         DEFAULT_TIMELINE_PORT, "--port", min=1, max=65535, help="웹 뷰어 포트"
     ),
+    scorenow_test_url: str | None = typer.Option(
+        None, "--scorenow-test-url", help="ScoreNow 테스트용 스냅샷 수신 URL"
+    ),
 ) -> None:
-    """저장된 경기 타임라인을 읽기 전용 웹 뷰어로 엽니다."""
+    """저장된 경기 타임라인을 웹 뷰어로 엽니다."""
 
     try:
-        with create_timeline_server(port) as server:
+        with create_timeline_server(
+            port, scorenow_test_url=scorenow_test_url
+        ) as server:
             typer.echo(
                 f"ℹ️ 타임라인 웹 뷰어를 열었습니다. http://{TIMELINE_HOST}:{port}"
             )
             server.serve_forever()
     except KeyboardInterrupt:
         typer.echo("⛔ 타임라인 웹 뷰어를 종료했습니다.")
-    except (OSError, TemplateError) as error:
+    except (OSError, TemplateError, ValueError) as error:
         typer.echo(f"❌ 타임라인 웹 뷰어를 실행하지 못했습니다. {error}", err=True)
         raise typer.Exit(code=1) from None
 

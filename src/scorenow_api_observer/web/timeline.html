@@ -70,6 +70,12 @@
         </div>
         <div id="snapshot-detail" class="detail-content">
           <p id="detail-status" class="detail-status" role="status"></p>
+          {% if forwarding_enabled %}
+          <div id="snapshot-forwarding" class="snapshot-forwarding" hidden>
+            <button id="send-snapshot" type="button">테스트 경기에 적용</button>
+            <p id="send-status" class="detail-status" role="status"></p>
+          </div>
+          {% endif %}
           <div id="detail-body"></div>
         </div>
       </section>
