@@ -18,6 +18,11 @@ STRUCTURE_CHANGE_DIRECTORY = Path("data/changes/event-view")
 OBSERVATION_DIRECTORY = Path("data/observations/event-view")
 
 
+def capture_file_name(captured_at: datetime) -> str:
+    timestamp = captured_at.strftime("%Y%m%dT%H%M%S%fZ")
+    return f"{timestamp}_capture.json"
+
+
 def save_raw_response(
     response_body: bytes,
     captured_at: datetime,
@@ -26,7 +31,6 @@ def save_raw_response(
     """API 응답 원문을 호출 날짜별 디렉터리에 저장합니다."""
 
     date_directory = captured_at.strftime("%Y-%m-%d")
-    timestamp = captured_at.strftime("%Y%m%dT%H%M%S%fZ")
 
     output_directory = base_directory / date_directory
     output_directory.mkdir(
@@ -34,7 +38,7 @@ def save_raw_response(
         exist_ok=True,  # 이미 존재해도 오류 발생 X
     )
 
-    output_path = output_directory / f"{timestamp}_capture.json"
+    output_path = output_directory / capture_file_name(captured_at)
     output_path.write_bytes(response_body)
 
     return output_path

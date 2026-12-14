@@ -1,17 +1,25 @@
 import json
 import re
-from datetime import UTC, date
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from functools import cache
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from scorenow_api_observer.event_view.game_list import (
     UNKNOWN_LEAGUE,
     EventSummary,
     read_game_list,
 )
+from scorenow_api_observer.event_view.models import EventObservation
+from scorenow_api_observer.event_view.observation import extract_observed_event
 from scorenow_api_observer.event_view.storage import (
+    METADATA_DIRECTORY,
     OBSERVATION_DIRECTORY,
+    RAW_DATA_DIRECTORY,
+    capture_file_name,
     find_event_observation_paths_for_event,
+    load_capture_metadata,
     load_event_observation,
     resolve_archive_path,
 )
@@ -27,6 +35,7 @@ from scorenow_api_observer.reporting.timeline_config import load_timeline_fields
 from scorenow_api_observer.sport_config import load_sport_codes_by_id
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+_CAPTURE_REFERENCE_MISMATCH = "선택한 수집 건과 저장 기록의 참조가 일치하지 않습니다."
 
 
 class InvalidTimelineIdError(ValueError):
@@ -65,6 +74,15 @@ class SnapshotView(TypedDict):
     event_json: str
 
 
+@dataclass(frozen=True)
+class SnapshotCapture:
+    event_id: str
+    snapshot_id: str
+    captured_at: datetime
+    raw_response: bytes
+    event_data: dict[str, Any]
+
+
 class LeagueOption(TypedDict):
     id: str
     name: str
@@ -84,18 +102,22 @@ def _validated_id(value: str, label: str) -> str:
     return value
 
 
-def _read_observed_event(
-    path: Path,
-    event_id: str,
-    sport_codes_by_id: dict[str, str],
-) -> ObservedEvent:
+def _load_observation(path: Path, event_id: str) -> EventObservation:
     observation = load_event_observation(
         resolve_archive_path(path, OBSERVATION_DIRECTORY)
     )
     if observation.event_id != event_id:
         raise ValueError("저장 기록의 경기 ID가 요청한 경기와 일치하지 않습니다.")
+    return observation
+
+
+def _read_observed_event(
+    path: Path,
+    event_id: str,
+    sport_codes_by_id: dict[str, str],
+) -> ObservedEvent:
     event = resolve_observed_event(
-        observation=observation,
+        observation=_load_observation(path, event_id),
         sport_code_by_id=sport_codes_by_id,
         restrict_to_archive=True,
     )
@@ -200,18 +222,75 @@ def load_timeline_view(event_id: str) -> TimelineView:
     return view
 
 
-def load_snapshot_view(event_id: str, snapshot_id: str) -> SnapshotView:
+def load_snapshot_capture(event_id: str, snapshot_id: str) -> SnapshotCapture:
+    return _load_snapshot(event_id, snapshot_id, require_matching_capture=True)
+
+
+def _load_snapshot(
+    event_id: str, snapshot_id: str, *, require_matching_capture: bool
+) -> SnapshotCapture:
     event_id = _validated_id(event_id, "경기 ID")
     snapshot_id = _validated_id(snapshot_id, "스냅샷 ID")
-    path = OBSERVATION_DIRECTORY / event_id / f"{snapshot_id}.json"
-    resolve_archive_path(path, OBSERVATION_DIRECTORY)
+    filename = f"{snapshot_id}.json"
+
+    def check_filename(path: Path) -> None:
+        if require_matching_capture and path.name != filename:
+            raise ValueError(_CAPTURE_REFERENCE_MISMATCH)
+
+    path = resolve_archive_path(
+        OBSERVATION_DIRECTORY / event_id / filename, OBSERVATION_DIRECTORY
+    )
+    check_filename(path)
     if not path.is_file():
         raise SnapshotNotFoundError("이 경기의 스냅샷을 찾을 수 없습니다.")
 
-    event = _read_observed_event(path, event_id, {})
-    return SnapshotView(
+    observation = _load_observation(path, event_id)
+    metadata_path = resolve_archive_path(
+        Path(observation.capture_metadata_file_path), METADATA_DIRECTORY
+    )
+    # 구형 메타데이터 로더가 원문을 먼저 읽어도 검증과 전송에는 같은 바이트를 사용합니다.
+    read_bytes = cache(Path.read_bytes)
+
+    def read_json(path: Path) -> Any:
+        check_filename(path)
+        try:
+            return json.loads(read_bytes(path).decode("utf-8"))
+        except FileNotFoundError:
+            label = "메타데이터" if path == metadata_path else "원문"
+            raise FileNotFoundError(f"저장된 {label}을 찾을 수 없습니다.") from None
+
+    metadata = load_capture_metadata(
+        metadata_path, raw_directory=RAW_DATA_DIRECTORY, read_json=read_json
+    )
+    if metadata.captured_at.utcoffset() is None:
+        raise ValueError("저장 기록의 수집 시각에 시간대가 없습니다.")
+    captured_at = metadata.captured_at.astimezone(UTC)
+    raw_path = resolve_archive_path(Path(metadata.raw_file_path), RAW_DATA_DIRECTORY)
+    if require_matching_capture:
+        capture_date = captured_at.date().isoformat()
+        if (
+            filename != capture_file_name(captured_at)
+            or metadata_path.parent != METADATA_DIRECTORY.resolve() / capture_date
+            or raw_path.parent != RAW_DATA_DIRECTORY.resolve() / capture_date
+        ):
+            raise ValueError(_CAPTURE_REFERENCE_MISMATCH)
+    event_data = extract_observed_event(
+        observation=observation, response_json=read_json(raw_path)
+    )
+    return SnapshotCapture(
         event_id=event_id,
         snapshot_id=snapshot_id,
-        captured_at=event.captured_at.astimezone(UTC).isoformat(),
-        event_json=json.dumps(event.event_data, ensure_ascii=False, indent=2),
+        captured_at=captured_at,
+        raw_response=read_bytes(raw_path),
+        event_data=event_data,
+    )
+
+
+def load_snapshot_view(event_id: str, snapshot_id: str) -> SnapshotView:
+    capture = _load_snapshot(event_id, snapshot_id, require_matching_capture=False)
+    return SnapshotView(
+        event_id=capture.event_id,
+        snapshot_id=capture.snapshot_id,
+        captured_at=capture.captured_at.isoformat(),
+        event_json=json.dumps(capture.event_data, ensure_ascii=False, indent=2),
     )

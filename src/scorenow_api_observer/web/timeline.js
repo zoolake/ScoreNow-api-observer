@@ -19,6 +19,9 @@ const previous = document.querySelector("#previous");
 const next = document.querySelector("#next");
 const detailStatus = document.querySelector("#detail-status");
 const detailBody = document.querySelector("#detail-body");
+const forwarding = document.querySelector("#snapshot-forwarding");
+const sendButton = document.querySelector("#send-snapshot");
+const sendStatus = document.querySelector("#send-status");
 
 const koreaTime = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
@@ -46,6 +49,14 @@ let eventPath;
 let rows = [];
 let rowButtons = [];
 let selectedIndex = -1;
+let visibleForwardingPath;
+const forwardingStates = new Map();
+const forwardingLabels = {
+  applied: "적용 완료",
+  skipped: "건너뜀",
+  failed: "전송 실패",
+  unknown: "적용 여부 확인 불가",
+};
 
 function element(tag, label, className) {
   const node = document.createElement(tag);
@@ -227,6 +238,48 @@ function setDetailMessage(message) {
   detailStatus.hidden = !message;
 }
 
+function hideForwarding() {
+  if (!forwarding) return;
+  visibleForwardingPath = undefined;
+  forwarding.hidden = true;
+  sendButton.onclick = null;
+}
+
+function updateForwardingControls(path) {
+  if (visibleForwardingPath !== path) return;
+  const state = forwardingStates.get(path);
+  sendButton.disabled = state?.pending ?? false;
+  sendStatus.textContent = state?.message ?? "";
+}
+
+function showForwarding({ event_id, snapshot_id }) {
+  if (!forwarding) return;
+  const path = `/api/events/${encodeURIComponent(event_id)}/snapshots/${encodeURIComponent(snapshot_id)}/send`;
+  visibleForwardingPath = path;
+  sendButton.onclick = async () => {
+    if (forwardingStates.get(path)?.pending) return;
+    forwardingStates.set(path, { pending: true, message: "적용 결과를 기다리는 중입니다." });
+    updateForwardingControls(path);
+    let message = forwardingLabels.unknown;
+    try {
+      const response = await fetch(path, { method: "POST" });
+      const result = await response.json();
+      if (response.ok && Object.hasOwn(forwardingLabels, result.outcome)) {
+        message = forwardingLabels[result.outcome];
+        if (result.reason) message += ` · ${result.reason}`;
+      } else if (!response.ok && result.error) {
+        message = `${forwardingLabels.failed} · ${result.error}`;
+      }
+    } catch {
+      // 요청을 시작한 뒤 응답을 확인할 수 없는 경우입니다.
+    }
+    forwardingStates.set(path, { pending: false, message: `${message} · 경기 ${event_id} · ${snapshot_id}` });
+    updateForwardingControls(path);
+  };
+  updateForwardingControls(path);
+  forwarding.hidden = false;
+}
+
 async function selectSnapshot(index) {
   if (index < 0 || index >= rows.length || selectedIndex === index) return;
   snapshotRequest?.abort();
@@ -242,6 +295,7 @@ async function selectSnapshot(index) {
   next.disabled = index === rows.length - 1;
   const row = rows[index];
   setDetailMessage("스냅샷을 불러오는 중입니다.");
+  hideForwarding();
   detailBody.replaceChildren();
 
   try {
@@ -260,6 +314,7 @@ async function selectSnapshot(index) {
     rawHeading.id = "json-heading";
     raw.append(rawHeading, pre);
     detailBody.append(heading, showChanges(row), raw);
+    showForwarding(snapshot);
     setDetailMessage("");
   } catch (error) {
     if (!request.signal.aborted) {
@@ -276,6 +331,7 @@ function clearTimeline() {
   warnings.replaceChildren();
   list.replaceChildren();
   detailBody.replaceChildren();
+  hideForwarding();
   setDetailMessage("");
   searchStatus.textContent = "";
   rows = [];
