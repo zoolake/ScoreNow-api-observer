@@ -13,7 +13,7 @@ data/*.duckdb
 
 reports/*
 !reports/.gitkeep
-openspec/changes/**/review/**/design-review.html
+/openspec/changes/**/review/
 
 data/metadata/*
 !data/metadata/.gitkeep
