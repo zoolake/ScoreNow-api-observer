@@ -14,6 +14,7 @@ Event View가 주 관찰 대상이며, Upcoming은 예정 경기 탐색에, Even
 ## 작업 시작
 
 - 관련 파일 구조, 주요 구현, `git status`, `git diff`를 먼저 확인한다.
+- 작업 브랜치가 정해졌으면 첫 파일 수정 전에 `git rev-parse --show-toplevel`과 `git branch --show-current`로 worktree의 절대 경로와 브랜치를 확인한다. 다른 위치에서 시작했다면 `git worktree list --porcelain`으로 작업 브랜치가 체크아웃된 worktree를 찾는다. OpenSpec 명령, 파일 수정, 검증은 확인한 경로에서 실행한다.
 - 현재 동작의 근거는 코드와 테스트에서 찾는다. 진행 중인 변경이 수정하는 요구사항에는 해당 변경 명세를, 그 밖의 요구사항에는 [현행 OpenSpec 명세](openspec/specs/)를 적용한다. 문서나 명세와 실제 동작이 다르면 차이를 보고한다.
 - 사용자와 한국어로 논의한다.
 
