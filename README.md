@@ -844,48 +844,37 @@ uv run observer rebuild-event-view-game-list
 uv run observer serve-timeline
 ```
 
-뷰어는 실행한 시스템에 저장된 Event View 자료를 읽습니다. BETS API 호출과 토큰
-설정은 필요 없습니다. Oracle VM의 수집 기록을 보려면 VM에서 뷰어를 별도로
-실행합니다.
+뷰어는 실행한 시스템에 저장된 Event View 자료를 읽습니다. 조회와 복사는 BETS API
+토큰 없이 사용할 수 있습니다. 기존 실행 명령에서는 `--scorenow-test-url`을 뺍니다.
+Oracle VM의 수집 기록을 보려면 VM에서 뷰어를 별도로 실행합니다.
 
 ```bash
 sudo -u scorenow -H sh -c 'cd /opt/scorenow-api-observer && exec .venv/bin/observer serve-timeline'
 ```
 
 VM에서 SSH 포트 포워딩이 허용돼 있으면, 자신의 컴퓨터에서 평소 사용하는 SSH
-접속 대상(`VM_SSH_TARGET`)을 넣어 아래 터널을 엽니다. 브라우저는 자신의 컴퓨터에서
-`http://127.0.0.1:8765`로 접속합니다. VM에서 `--port`를 바꿨다면 터널 명령의
-마지막 포트도 맞춥니다.
+접속 대상(`VM_SSH_TARGET`)을 넣어 아래 터널을 엽니다. 자신의 컴퓨터에서
+`http://127.0.0.1:18765`를 열면 VM에 저장된 스냅샷을 조회하고 자신의 클립보드로
+복사할 수 있습니다. VM에서 `--port`를 바꿨다면 터널 명령의 마지막 포트도 맞춥니다.
 
 ```bash
-ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 VM_SSH_TARGET
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 VM_SSH_TARGET
 ```
 
-#### ScoreNow 테스트 경기에 스냅샷 전송
+#### 관리자 적용용 스냅샷 JSON 복사
 
-기본 실행은 조회 전용입니다. **테스트 경기에 적용**을 쓰려면 `--scorenow-test-url`에
-뷰어를 실행하는 시스템에서 접속 가능한 테스트용 수신 API의 전체 URL을 지정합니다.
-로컬에서 실행할 때는 `SCORENOW_TEST_URL`에 로컬 수신 주소를 넣습니다.
+스냅샷 상세에서 **관리자 적용용 JSON 복사**를 누릅니다. **복사 완료**가 표시되면
+JSON을 ScoreNow 관리자 화면에 붙여넣고 적용할 경기를 선택합니다.
 
-```bash
-uv run observer serve-timeline --scorenow-test-url "$SCORENOW_TEST_URL"
-```
+브라우저에서 자동 복사가 실패하면 읽기 전용 JSON 입력란이 열립니다. 입력란을
+클릭해 전체 JSON을 선택하고 `Ctrl+C` 또는 macOS의 `⌘C`로 복사합니다.
 
-Oracle VM에서는 개발·테스트 수신 주소를 지정해 뷰어를 실행합니다.
-
-```bash
-sudo -u scorenow -H sh -c 'cd /opt/scorenow-api-observer && exec .venv/bin/observer serve-timeline --scorenow-test-url "$1"' sh "$SCORENOW_TEST_URL"
-```
-
-PC의 `8765`가 이미 사용 중이면 `ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 VM_SSH_TARGET`
-으로 연결하고 브라우저에서 `http://127.0.0.1:18765`를 엽니다. 수신 API는 전송된
-BETS 경기 ID를 테스트 경기와 연결해 해당 경기만 적용합니다.
-
-연결·쓰기·읽기 등 HTTP 단계별 제한은 5초이고, 요청을 시작해 응답 본문을 모두
-받기까지의 전체 제한은 15초입니다. 응답이 유실되거나 제한 시간을 넘기면 화면에
-**적용 여부 확인 불가**가 표시됩니다. 다시 적용하기 전에 화면에 표시된 BETS 경기 ID와
-스냅샷 ID로 테스트 경기 연결 정보와 ScoreNow 수신 기록을 확인합니다. 응답을 기다리는
-동안에는 해당 스냅샷의 적용 버튼이 비활성화됩니다.
+| 필드 | 의미 |
+|---|---|
+| `eventId` | 선택한 BETS 경기 ID 문자열 |
+| `snapshotId` | 선택한 수집 기록의 스냅샷 ID |
+| `capturedAt` | 시간대가 포함된 UTC 수집 시각 (ISO 8601) |
+| `rawResponse` | 같은 수집 건에 들어 있는 전체 Event View 배치의 UTF-8 원문 문자열 |
 
 날짜별 경기 목록의 Oracle VM 전후 측정값과 재측정 방법은
 [Event View 경기 목록 성능](docs/event-view-game-list-performance.md)에 정리했습니다.

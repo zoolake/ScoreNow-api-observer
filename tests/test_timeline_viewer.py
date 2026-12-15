@@ -1,11 +1,8 @@
-import asyncio
 import json
 import sqlite3
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from email import policy
-from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 from socket import socket
@@ -17,7 +14,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from scorenow_api_observer import cli, snapshot_forwarding
+from scorenow_api_observer import cli
 from scorenow_api_observer.cli import app
 from scorenow_api_observer.event_view import collector
 from scorenow_api_observer.event_view.models import CaptureMetadata, EventObservation
@@ -44,8 +41,7 @@ from scorenow_api_observer.timeline_viewer import (
 
 START = datetime(2026, 10, 27, 11, 30, tzinfo=UTC)
 GAME_LIST_DB = Path("data/state/event-view/game-list.sqlite3")
-SCORENOW_TEST_URL = "http://scorenow.test/event-view"
-THIRD_BATCH = b'{ "results" : [ {"id":"other"}, {"id":1324,"time_status":"3"} ] }\n'
+THIRD_BATCH = '{ "results" : [\r\n {"id":"other"}, {"id":1324,"time_status":"3","note":"득점"} ] }\n'.encode()
 
 
 @pytest.fixture
@@ -94,38 +90,14 @@ def _capture(
 
 
 @pytest.fixture
-def forwarding_snapshots(archive):
-    first = _capture(1, {"time_status": "1"}, event_id="1324")
+def copy_snapshots(archive):
+    first = _capture(
+        1, {"time_status": "1", "time": int(START.timestamp())}, event_id="1324"
+    )
     second = _capture(2, {"time_status": "2"}, batch=True, event_id="1324")
     third = _capture(3, {}, batch=True, event_id="1324")
     third[2].write_bytes(THIRD_BATCH)
     return first, second, third
-
-
-@pytest.fixture
-def scorenow_receiver(monkeypatch):
-    receiver = SimpleNamespace(
-        requests=[], response=httpx.Response(200, json={"outcome": "applied"})
-    )
-
-    async def receive(_transport, request):
-        receiver.requests.append((request, await request.aread()))
-        if isinstance(receiver.response, Exception):
-            raise receiver.response
-        return receiver.response
-
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", receive)
-    return receiver
-
-
-def _multipart_parts(request: httpx.Request, body: bytes):
-    message = BytesParser(policy=policy.default).parsebytes(
-        b"Content-Type: "
-        + request.headers["content-type"].encode()
-        + b"\r\n\r\n"
-        + body
-    )
-    return list(message.iter_parts())
 
 
 def test_timeline_keeps_repeated_and_failed_rows_with_markdown_comparison(archive):
@@ -242,24 +214,27 @@ def _get_json(
     *,
     host: str = "127.0.0.1:18765",
     origin: str | None = None,
+    fetch_site: str | None = None,
     method: str = "GET",
     server: TimelineHTTPServer | None = None,
+    require_no_store: bool = False,
 ) -> tuple[int, bytes]:
     output: list[bytes] = []
     origin_header = "" if origin is None else f"Origin: {origin}\r\n"
-    request = (
-        f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin_header}\r\n".encode()
+    fetch_site_header = (
+        "" if fetch_site is None else f"Sec-Fetch-Site: {fetch_site}\r\n"
     )
+    request = f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin_header}{fetch_site_header}\r\n".encode()
     connection = cast(
         socket,
         SimpleNamespace(makefile=lambda *_: BytesIO(request), sendall=output.append),
     )
     if server is None:
-        server = cast(
-            TimelineHTTPServer, SimpleNamespace(assets={}, forwarding_url=None)
-        )
+        server = cast(TimelineHTTPServer, SimpleNamespace(assets={}))
     TimelineRequestHandler(connection, ("127.0.0.1", 0), server)
     header, _, body = b"".join(output).partition(b"\r\n\r\n")
+    if require_no_store:
+        assert b"\r\nCache-Control: no-store\r\n" in header
     return int(header.split()[1]), body
 
 
@@ -268,29 +243,96 @@ def timeline_server(monkeypatch):
     # HTTP 요청은 소켓 바인딩 없이 기존 테스트와 같은 핸들러 경로로 전달합니다.
     monkeypatch.setattr(TimelineHTTPServer, "server_bind", lambda _: None)
     monkeypatch.setattr(TimelineHTTPServer, "server_activate", lambda _: None)
-    with create_timeline_server(8765, scorenow_test_url=SCORENOW_TEST_URL) as server:
+    with create_timeline_server(8765) as server:
         yield server
 
 
-def test_tunnel_forwarding_uses_browser_port(
-    forwarding_snapshots, timeline_server, scorenow_receiver
-):
-    snapshot, _, _ = forwarding_snapshots[2]
-    status, _ = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
+def test_serve_timeline_rejects_the_removed_receiver_option(monkeypatch):
+    def unexpected_server(*args, **kwargs):
+        pytest.fail("폐기된 옵션으로 웹 뷰어를 실행했습니다.")
+
+    monkeypatch.setattr(cli, "create_timeline_server", unexpected_server)
+    result = CliRunner().invoke(
+        app, ["serve-timeline", "--scorenow-test-url", "http://unused.invalid"]
     )
+
+    assert result.exit_code == 2
+    assert "--scorenow-test-url" in result.output
+
+
+def test_default_viewer_lists_opens_and_copies_saved_snapshots_without_writing(
+    copy_snapshots, timeline_server, monkeypatch
+):
+    def unexpected_http(*args, **kwargs):
+        pytest.fail("웹 뷰어가 외부 HTTP 요청을 보냈습니다.")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unexpected_http)
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport, "handle_async_request", unexpected_http
+    )
+    monkeypatch.delenv("BETS_API_TOKEN", raising=False)
+    snapshot, _, _ = copy_snapshots[2]
+    path = f"/api/events/1324/snapshots/{snapshot.stem}"
+    _rebuild_game_list()
+
+    def stored_files():
+        return {
+            file: (file.stat().st_mtime_ns, file.read_bytes())
+            for file in Path.cwd().rglob("*")
+            if file.is_file()
+        }
+
+    original_files = stored_files()
+    server = timeline_server
+    assert server.server_address == ("127.0.0.1", 8765)
+    html = _get_json("/", server=server)[1]
+    assert b'id="copy-snapshot"' in html
+    assert b'id="send-snapshot"' not in html
+    status, body = _get_json("/api/events", server=server)
     assert status == 200
-    ((request, _),) = scorenow_receiver.requests
-    assert str(request.url) == SCORENOW_TEST_URL
+    assert [event["event_id"] for event in json.loads(body)["events"]] == ["1324"]
+    status, body = _get_json(path, server=server)
+    assert status == 200
+    assert json.loads(json.loads(body)["event_json"])["id"] == 1324
+    status, body = _get_json(f"{path}/copy-payload", server=server)
+    assert status == 200
+    assert json.loads(body)["rawResponse"] == THIRD_BATCH.decode()
+    assert _get_json(f"{path}/send", method="POST", server=server)[0] == 501
+    assert stored_files() == original_files
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_copy_payload_contains_the_selected_batch(copy_snapshots, legacy):
+    snapshot, metadata, _ = copy_snapshots[2]
+    fields = json.loads(metadata.read_bytes())
+    fields["captured_at"] = "2026-10-28T01:33:00+14:00"
+    if legacy:
+        fields.pop("schema_version")
+        fields["event_ids"] = fields.pop("requested_event_ids")
+    metadata.write_text(json.dumps(fields))
+    path = f"/api/events/1324/snapshots/{snapshot.stem}/copy-payload"
+
+    status, body = _get_json(path, require_no_store=True)
+
+    assert status == 200
+    payload = json.loads(body)
+    assert payload == {
+        "eventId": "1324",
+        "snapshotId": "20261027T113300000000Z_capture",
+        "capturedAt": "2026-10-27T11:33:00+00:00",
+        "rawResponse": THIRD_BATCH.decode(),
+    }
+    assert [event["id"] for event in json.loads(payload["rawResponse"])["results"]] == [
+        "other",
+        1324,
+    ]
+    assert _get_json(path, host="other.example:18765")[0] == 400
+    assert _get_json(path, fetch_site="cross-site")[0] == 403
 
 
 @pytest.mark.parametrize(
     ("host", "origin"),
     [
-        ("127.0.0.1:18765", None),
         ("127.0.0.1:18765", "null"),
         ("127.0.0.1:18765", "http://127.0.0.1:8765"),
         ("127.0.0.1:18765", "http://localhost:18765"),
@@ -299,32 +341,16 @@ def test_tunnel_forwarding_uses_browser_port(
         ("other.example:18765", "http://other.example:18765"),
     ],
 )
-def test_invalid_origin_or_host_cannot_forward(
-    forwarding_snapshots, timeline_server, scorenow_receiver, host, origin
+def test_copy_payload_rejects_an_unexpected_host_or_origin(
+    copy_snapshots, host, origin
 ):
-    snapshot, _, _ = forwarding_snapshots[2]
+    snapshot, _, _ = copy_snapshots[2]
     status, _ = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
+        f"/api/events/1324/snapshots/{snapshot.stem}/copy-payload",
         host=host,
         origin=origin,
-        server=timeline_server,
     )
     assert status in {400, 403}
-    assert scorenow_receiver.requests == []
-
-
-def test_unconfigured_viewer_keeps_detail_and_rejects_forwarding(
-    forwarding_snapshots, scorenow_receiver
-):
-    snapshot, _, _ = forwarding_snapshots[2]
-    path = f"/api/events/1324/snapshots/{snapshot.stem}"
-    assert _get_json(path)[0] == 200
-    assert (
-        _get_json(f"{path}/send", method="POST", origin="http://127.0.0.1:18765")[0]
-        == 403
-    )
-    assert scorenow_receiver.requests == []
 
 
 @pytest.mark.parametrize(
@@ -334,22 +360,27 @@ def test_unconfigured_viewer_keeps_detail_and_rejects_forwarding(
         ("older_raw", 422, "선택한 수집 건과"),
         ("aliased_observation", 422, "선택한 수집 건과"),
         ("invalid_id", 400, "올바른 스냅샷 ID"),
+        ("missing_observation", 404, "스냅샷을 찾을 수 없습니다"),
+        ("missing_metadata", 422, "메타데이터를 찾을 수 없습니다"),
         ("missing_raw", 422, "원문을 찾을 수 없습니다"),
+        ("invalid_utf8", 422, "UTF-8 JSON"),
+        ("invalid_json", 422, "UTF-8 JSON"),
+        ("non_json_number", 422, "UTF-8 JSON"),
+        ("naive_capture_time", 422, "시간대가 없습니다"),
+        ("invalid_metadata", 422, "저장 기록의 형식"),
         ("outside_raw", 422, "저장 디렉터리 밖"),
         ("outside_metadata", 422, "저장 디렉터리 밖"),
         ("different_event", 422, "일치하지 않습니다"),
     ],
 )
-def test_invalid_capture_reference_never_reaches_receiver(
-    forwarding_snapshots,
-    timeline_server,
-    scorenow_receiver,
+def test_copy_payload_rejects_invalid_capture_references(
+    copy_snapshots,
     invalid_reference,
     status,
     message,
 ):
-    _, older_metadata, older_raw = forwarding_snapshots[1]
-    observation, metadata, raw = forwarding_snapshots[2]
+    _, older_metadata, older_raw = copy_snapshots[1]
+    observation, metadata, raw = copy_snapshots[2]
     snapshot_id = observation.stem
     if invalid_reference == "older_metadata":
         fields = json.loads(observation.read_bytes())
@@ -361,11 +392,29 @@ def test_invalid_capture_reference_never_reaches_receiver(
         metadata.write_text(json.dumps(fields))
     elif invalid_reference == "aliased_observation":
         observation.unlink()
-        observation.symlink_to(forwarding_snapshots[1][0].resolve())
+        observation.symlink_to(copy_snapshots[1][0].resolve())
     elif invalid_reference == "invalid_id":
         snapshot_id = "%2E%2E%2Fcapture"
+    elif invalid_reference == "missing_observation":
+        observation.unlink()
+    elif invalid_reference == "missing_metadata":
+        metadata.unlink()
     elif invalid_reference == "missing_raw":
         raw.unlink()
+    elif invalid_reference == "invalid_utf8":
+        raw.write_bytes(b"\xff")
+    elif invalid_reference == "invalid_json":
+        raw.write_bytes(b"not JSON")
+    elif invalid_reference == "non_json_number":
+        raw.write_bytes(b'{"results":[{"id":"other"},{"id":1324,"score":NaN}]}')
+    elif invalid_reference in {"naive_capture_time", "invalid_metadata"}:
+        fields = json.loads(metadata.read_bytes())
+        fields["captured_at"] = (
+            "2026-10-27T11:33:00"
+            if invalid_reference == "naive_capture_time"
+            else "private-metadata-input"
+        )
+        metadata.write_text(json.dumps(fields))
     elif invalid_reference in {"outside_raw", "outside_metadata"}:
         reference = raw if invalid_reference == "outside_raw" else metadata
         outside = reference.rename(Path("outside.json").resolve())
@@ -374,41 +423,20 @@ def test_invalid_capture_reference_never_reaches_receiver(
         raw.write_bytes(b'{"results":[{"id":"1324"},{"id":1325}]}')
 
     response_status, body = _get_json(
-        f"/api/events/1324/snapshots/{snapshot_id}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
+        f"/api/events/1324/snapshots/{snapshot_id}/copy-payload",
     )
     assert response_status == status
-    assert message in json.loads(body)["error"]
-    assert scorenow_receiver.requests == []
-
-
-def test_forwarding_accepts_legacy_metadata_with_matching_references(
-    forwarding_snapshots, timeline_server, scorenow_receiver
-):
-    snapshot, metadata, _ = forwarding_snapshots[2]
-    fields = json.loads(metadata.read_bytes())
-    fields.pop("schema_version")
-    fields["event_ids"] = fields.pop("requested_event_ids")
-    metadata.write_text(json.dumps(fields))
-
-    status, body = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
-    )
-    assert status == 200
-    assert json.loads(body) == {"outcome": "applied"}
-    assert len(scorenow_receiver.requests) == 1
+    error = json.loads(body)["error"]
+    assert message in error
+    assert str(raw.resolve()) not in error
+    assert "private-metadata-input" not in error
 
 
 @pytest.mark.parametrize("misplaced", ["metadata", "raw", "both"])
-def test_forwarding_rejects_same_named_files_in_another_capture_date(
-    forwarding_snapshots, timeline_server, scorenow_receiver, misplaced
+def test_copy_payload_rejects_same_named_files_in_another_capture_date(
+    copy_snapshots, misplaced
 ):
-    observation, metadata, raw = forwarding_snapshots[2]
+    observation, metadata, raw = copy_snapshots[2]
     fields = json.loads(metadata.read_bytes())
     if misplaced in {"raw", "both"}:
         misplaced_raw = raw.parent.with_name("2026-10-28") / raw.name
@@ -426,178 +454,11 @@ def test_forwarding_rejects_same_named_files_in_another_capture_date(
     metadata.write_text(json.dumps(fields))
 
     status, body = _get_json(
-        f"/api/events/1324/snapshots/{observation.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
+        f"/api/events/1324/snapshots/{observation.stem}/copy-payload",
     )
 
     assert status == 422
     assert "선택한 수집 건과" in json.loads(body)["error"]
-    assert scorenow_receiver.requests == []
-
-
-def test_forwarding_action_is_available_only_when_configured(timeline_server):
-    assert b'id="send-snapshot"' in _get_json("/", server=timeline_server)[1]
-    # 서버 시작 시 렌더링하는 화면은 설정 없이 따로 실행해서 확인합니다.
-    with create_timeline_server(8765) as viewer:
-        assert b'id="send-snapshot"' not in _get_json("/", server=viewer)[1]
-
-
-def test_forwarding_rejects_a_receiver_url_with_an_invalid_port(timeline_server):
-    with (
-        pytest.raises(ValueError, match="HTTP\\(S\\) URL"),
-        create_timeline_server(
-            8765, scorenow_test_url="http://localhost:65536/event-view"
-        ),
-    ):
-        pass
-
-
-def test_forwarding_sends_the_third_batch_and_metadata_without_writing_archive(
-    forwarding_snapshots, timeline_server, scorenow_receiver, monkeypatch
-):
-    monkeypatch.delenv("BETS_API_TOKEN", raising=False)
-    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: pytest.fail("유료 API 호출"))
-    snapshot, metadata, _ = forwarding_snapshots[2]
-    fields = json.loads(metadata.read_bytes())
-    fields["captured_at"] = "2026-10-28T01:33:00+14:00"
-    metadata.write_text(json.dumps(fields))
-    _rebuild_game_list()
-    original_files = {
-        path: (path.stat().st_mtime_ns, path.read_bytes())
-        for path in Path("data").rglob("*")
-        if path.is_file()
-    }
-    status, body = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
-    )
-
-    assert status == 200
-    assert json.loads(body) == {"outcome": "applied"}
-    ((request, body),) = scorenow_receiver.requests
-    assert request.method == "POST"
-    assert str(request.url) == SCORENOW_TEST_URL
-    event_id, snapshot_id, captured_at, raw_response = _multipart_parts(request, body)
-    assert [
-        (
-            part.get_param("name", header="content-disposition"),
-            part.get_payload(decode=True),
-        )
-        for part in (event_id, snapshot_id, captured_at, raw_response)
-    ] == [
-        ("eventId", b"1324"),
-        ("snapshotId", b"20261027T113300000000Z_capture"),
-        ("capturedAt", b"2026-10-27T11:33:00+00:00"),
-        ("rawResponse", THIRD_BATCH),
-    ]
-    assert raw_response.get_content_type() == "application/json"
-    assert raw_response.get_filename() == snapshot.name
-    assert {
-        path: (path.stat().st_mtime_ns, path.read_bytes())
-        for path in Path("data").rglob("*")
-        if path.is_file()
-    } == original_files
-
-
-@pytest.mark.parametrize(
-    ("response", "outcome", "reason"),
-    [
-        (
-            httpx.Response(200, json={"outcome": "applied", "testEventId": "test-1"}),
-            "applied",
-            None,
-        ),
-        (
-            httpx.Response(
-                200, json={"outcome": "skipped", "reason": "이미 적용된 수집 건"}
-            ),
-            "skipped",
-            "이미 적용된 수집 건",
-        ),
-        (
-            httpx.Response(
-                422, json={"outcome": "rejected", "reason": "연결된 테스트 경기 없음"}
-            ),
-            "failed",
-            "연결된 테스트 경기 없음",
-        ),
-        (
-            httpx.Response(307, headers={"Location": "/another-receiver"}),
-            "failed",
-            "리다이렉트",
-        ),
-        (httpx.Response(200), "unknown", None),
-        (httpx.Response(200, text="invalid JSON"), "unknown", None),
-        (httpx.Response(200, json=[]), "unknown", None),
-        (
-            httpx.Response(200, json={"outcome": "skipped", "reason": " "}),
-            "unknown",
-            None,
-        ),
-        (httpx.Response(400, json={"outcome": "rejected"}), "unknown", None),
-        (httpx.Response(202, json={"outcome": "applied"}), "unknown", None),
-        (httpx.Response(503, json={"outcome": "applied"}), "unknown", None),
-        (
-            httpx.RemoteProtocolError("connection closed without response"),
-            "unknown",
-            None,
-        ),
-    ],
-)
-def test_forwarding_only_confirms_the_results_defined_by_the_receiver_contract(
-    forwarding_snapshots, timeline_server, scorenow_receiver, response, outcome, reason
-):
-    scorenow_receiver.response = response
-    snapshot, _, _ = forwarding_snapshots[2]
-
-    status, body = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
-    )
-
-    assert status == 200
-    result = json.loads(body)
-    assert result["outcome"] == outcome
-    if reason is not None:
-        assert reason in result["reason"]
-    if isinstance(response, httpx.Response) and response.status_code == 307:
-        assert "적용 여부 확인 불가" in result["reason"]
-    ((request, _),) = scorenow_receiver.requests
-    assert str(request.url) == SCORENOW_TEST_URL
-
-
-def test_forwarding_stops_waiting_for_a_trickling_response(
-    forwarding_snapshots, timeline_server, scorenow_receiver, monkeypatch
-):
-    monkeypatch.setattr(snapshot_forwarding, "TOTAL_TIMEOUT_SECONDS", 0.1)
-    chunks = []
-
-    class TricklingResponse(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            for chunk in (b"{", b'"out', b'come"', b":", b'"applied"', b"}"):
-                await asyncio.sleep(0.025)
-                chunks.append(chunk)
-                yield chunk
-
-    scorenow_receiver.response = httpx.Response(200, stream=TricklingResponse())
-    snapshot, _, _ = forwarding_snapshots[2]
-    status, body = _get_json(
-        f"/api/events/1324/snapshots/{snapshot.stem}/send",
-        method="POST",
-        origin="http://127.0.0.1:18765",
-        server=timeline_server,
-    )
-
-    assert status == 200
-    assert json.loads(body) == {"outcome": "unknown"}
-    assert b"}" not in chunks
-    assert len(scorenow_receiver.requests) == 1
 
 
 def test_rebuild_game_list_groups_legacy_capture_and_keeps_archive_read_only(
@@ -1012,7 +873,7 @@ def test_http_rejects_invalid_input_unknown_routes_and_nonlocal_host(archive):
     assert _get_json("/api/events/1%2C2/timeline")[0] == 400
     assert _get_json("/api/events/1/snapshots/missing")[0] == 404
     assert _get_json("/data/raw/event-view/file.json")[0] == 404
-    assert _get_json("/api/events/1/timeline", method="POST")[0] == 404
+    assert _get_json("/api/events/1/timeline", method="POST")[0] == 501
     assert _get_json("/api/events/1/timeline", host="other.example:8765")[0] == 400
 
 
