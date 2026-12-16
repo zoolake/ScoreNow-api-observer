@@ -14,7 +14,10 @@ from scorenow_api_observer.event_view.game_list import (
     read_game_list,
 )
 from scorenow_api_observer.event_view.models import EventObservation
-from scorenow_api_observer.event_view.observation import extract_observed_event
+from scorenow_api_observer.event_view.observation import (
+    InvalidEventObservationReferenceError,
+    extract_observed_event,
+)
 from scorenow_api_observer.event_view.storage import (
     METADATA_DIRECTORY,
     OBSERVATION_DIRECTORY,
@@ -238,6 +241,10 @@ def load_snapshot_copy_payload(event_id: str, snapshot_id: str) -> SnapshotCopyP
         raise
     except OSError:
         raise ValueError("스냅샷 저장 파일을 읽을 수 없습니다.") from None
+    except InvalidEventObservationReferenceError:
+        raise ValueError(
+            "저장 원문의 경기 참조가 선택한 경기와 일치하지 않습니다."
+        ) from None
     except ValidationError, KeyError, TypeError, OverflowError, RecursionError:
         raise ValueError("스냅샷 저장 기록의 형식이 올바르지 않습니다.") from None
     return SnapshotCopyPayload(

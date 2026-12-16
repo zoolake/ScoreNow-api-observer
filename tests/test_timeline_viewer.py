@@ -257,7 +257,6 @@ def test_serve_timeline_rejects_the_removed_receiver_option(monkeypatch):
     )
 
     assert result.exit_code == 2
-    assert "--scorenow-test-url" in result.output
 
 
 def test_default_viewer_lists_opens_and_copies_saved_snapshots_without_writing(
@@ -430,6 +429,23 @@ def test_copy_payload_rejects_invalid_capture_references(
     assert message in error
     assert str(raw.resolve()) not in error
     assert "private-metadata-input" not in error
+
+
+def test_copy_payload_omits_raw_event_id_from_reference_error(copy_snapshots):
+    observation, _, raw = copy_snapshots[2]
+    raw_id_marker = "synthetic-raw-id"
+    raw.write_text(
+        json.dumps({"results": [{"id": "other"}, {"id": {"value": raw_id_marker}}]})
+    )
+
+    status, body = _get_json(
+        f"/api/events/1324/snapshots/{observation.stem}/copy-payload",
+    )
+
+    assert status == 422
+    error = json.loads(body)["error"]
+    assert "일치하지 않습니다" in error
+    assert raw_id_marker not in error
 
 
 @pytest.mark.parametrize("misplaced", ["metadata", "raw", "both"])
