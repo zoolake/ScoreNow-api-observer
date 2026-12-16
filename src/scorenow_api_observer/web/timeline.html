@@ -70,12 +70,14 @@
         </div>
         <div id="snapshot-detail" class="detail-content">
           <p id="detail-status" class="detail-status" role="status"></p>
-          {% if forwarding_enabled %}
-          <div id="snapshot-forwarding" class="snapshot-forwarding" hidden>
-            <button id="send-snapshot" type="button">테스트 경기에 적용</button>
-            <p id="send-status" class="detail-status" role="status"></p>
+          <div id="snapshot-copy" class="snapshot-copy" hidden>
+            <button id="copy-snapshot" type="button">관리자 적용용 JSON 복사</button>
+            <p id="copy-status" class="detail-status" role="status"></p>
+            <div id="manual-copy" class="manual-copy" hidden>
+              <label for="manual-copy-text">관리자 적용용 JSON</label>
+              <textarea id="manual-copy-text" rows="5" readonly spellcheck="false"></textarea>
+            </div>
           </div>
-          {% endif %}
           <div id="detail-body"></div>
         </div>
       </section>

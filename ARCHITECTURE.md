@@ -44,7 +44,7 @@ flowchart LR
 | Auto-watch 재시작 복구와 운영 상태 | `auto_watch/policy.py`가 상태 전이와 수집 종료를 판정한다. `auto_watch/state.py`와 `auto_watch/heartbeat.py`가 `AutoWatchState`와 실행 상태를, `auto_watch/exceptions.py`가 경기별 예외 종료를 저장한다. `auto_watch/status.py`의 `build_auto_watch_status_report`는 로컬 기록을 집계한다. | 주기와 배치는 `cli.py`, 알림 조건에 맞는 관측의 등록은 `auto_watch/alerts.py`와 `auto_watch/match_alerts.py`에서 찾는다. |
 | Event View 보고서와 타임라인 비교 | `reporting/sources.py`가 저장 참조를 `ObservedEvent`로 해석한다. `reporting/analysis.py`와 `reporting/field_inspection.py`는 보고서·필드 분석을, `reporting/event_timeline.py`의 `analyze_event_timeline`은 Markdown과 웹이 공유하는 타임라인 비교를 담당한다. | Markdown 출력은 `reporting/markdown.py`, 브라우저 출력은 `timeline_viewer.py`가 조합한다. |
 | 웹 조회 및 날짜별 경기 목록 | `timeline_server.py`의 `create_timeline_server`는 `web/` 자산과 조회 HTTP API를 제공한다. `timeline_viewer.py`가 목록·타임라인·스냅샷 응답을 조합한다. `event_view/game_list.py`가 SQLite 목록의 조회·증분 갱신·재구축을 담당한다. | 목록 갱신은 `capture_event_view`와 `rebuild-event-view-game-list`에서 시작한다. 경기 타임라인·상세는 아카이브를 읽는다. |
-| ScoreNow 테스트 전송 | `timeline_server.py`가 루프백과 동일 출처를 확인한 명시적 POST를 받는다. `timeline_viewer.py`가 선택한 수집 건의 참조와 경기 ID를 검증하고, `snapshot_forwarding.py`가 ScoreNow 수신 계약을 처리한다. | 시작 옵션에 지정한 HTTP(S) 주소로 한 건을 전송한다. 브라우저에는 결과와 필요한 식별 정보만 표시한다. |
+| 관리자 적용용 스냅샷 복사 | `timeline_server.py`가 루프백과 요청 출처를 확인하고 `timeline_viewer.py`의 `load_snapshot_copy_payload`로 선택한 수집 건의 참조를 검증한다. | `web/timeline.js`가 검증한 전체 배치와 메타데이터를 브라우저 클립보드에 쓴다. 자동 복사에 실패하면 같은 JSON을 수동으로 복사할 수 있다. |
 | BETS 전송과 요청 기록 | `bets_api_client.py`는 BETS HTTP 전송을, `bets_api_request_log.py`는 공통 `BetsApiRequestRecord` 저장을 담당한다. | 기록의 시작과 완료는 각 수집 진입점이 맡는다. 운영 점검과 일간 집계가 이 기록을 읽는다. |
 | 운영 알림과 일간 발행 | `auto_watch/operations_check.py`의 `check_operations_alerts`와 `auto_watch/service_health.py`가 운영 상태 판정과 알림 등록·발송을 조합한다. `reporting/daily_operations.py`와 `reporting/daily_publication.py`의 `publish_daily_report`는 일간 집계와 보고서 발행을 맡는다. | systemd 조회는 `auto_watch/systemd.py`, Discord 전송은 `discord_webhook.py`의 `DiscordSender`를 사용한다. |
 
@@ -53,7 +53,7 @@ flowchart LR
 - **수집과 외부 HTTP**. 현재 호출 방향은 `cli.py` → 각 엔드포인트의 수집 함수 → `bets_api_request_log.py`와 `bets_api_client.py`다. 탐색과 자동 수집의 접점은 `LeagueUpcomingDiscovery` 파일이다. `auto-watch`는 저장된 탐색 결과를 읽고 Event View를 호출한다. Upcoming 호출은 탐색 프로세스가 맡는다.
 - **아카이브와 파생 조회**. 한 Event View 응답의 바이트 원문과 `CaptureMetadata`는 `data/raw/`와 `data/metadata/`에, 경기별 참조는 `data/observations/`에 저장된다. `EventObservation` → `CaptureMetadata` → 원문의 `results[result_index]`로 경기 객체를 해석한다. `data/state/event-view/game-list.sqlite3`는 저장된 관측에서 다시 만들 수 있는 날짜별 요약이다. 수집기와 재구축 명령이 갱신하고, 웹은 읽기 전용으로 연다. 타임라인과 상세는 경기 목록 DB와 독립적으로 아카이브를 조회한다.
 - **로컬 웹 조회**. `serve-timeline`은 `127.0.0.1`에서 화면 자산과 `GET /api/events`, `GET /api/events/{event_id}/timeline`, `GET /api/events/{event_id}/snapshots/{snapshot_id}`를 제공한다.
-- **ScoreNow 테스트 수신**. 전송을 설정한 뷰어의 `POST /api/events/{event_id}/snapshots/{snapshot_id}/send`는 선택한 배치의 원문 바이트와 메타데이터를 보낸다. 뷰어는 이때도 로컬 아카이브를 읽기 전용으로 열며, 테스트 경기 매핑과 적용은 수신 API가 담당한다.
+- **관리자 적용용 스냅샷 복사**. `GET /api/events/{event_id}/snapshots/{snapshot_id}/copy-payload`는 사용자가 복사를 요청했을 때 로컬 아카이브에서 `eventId`, `snapshotId`, UTC `capturedAt`과 배치 전체의 UTF-8 `rawResponse`를 준비한다. 브라우저가 JSON을 복사하며, 대상 경기 선택과 적용은 ScoreNow 관리자 흐름에서 담당한다.
 - **운영 상태와 Discord 발송**. Auto-watch는 활성 목록, Heartbeat와 예외를 파일로 저장하고 알림 관측을 `data/state/operations/auto-watch-health.sqlite3`에 등록한다. 별도 점검이 systemd의 실행 상태와 같은 실행의 기록을 대조하고, 대기열을 발송한 뒤 Discord 확인을 기록한다. 요청 한도 알림과 일간 보고서는 공통 요청 기록을 읽고 각각 자체 발송 확인 기록을 남긴다.
 
 ## 4. Architectural Invariants
