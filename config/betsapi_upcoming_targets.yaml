@@ -139,3 +139,15 @@ targets:
       - league_id: "41719"
         label: apbc
         auto_watch_enabled: false
+
+  - sport_id: "18"
+    leagues:
+      - league_id: "2316"
+        label: wkbl
+        auto_watch_enabled: true
+      - league_id: "2148"
+        label: kbl
+        auto_watch_enabled: true
+      - league_id: "2274"
+        label: nba
+        auto_watch_enabled: true
