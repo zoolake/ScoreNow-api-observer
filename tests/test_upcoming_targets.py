@@ -28,7 +28,12 @@ def _sport_config(tmp_path: Path) -> Path:
 def test_load_upcoming_targets_reads_default_config() -> None:
     targets = load_upcoming_targets()
 
-    assert len(targets) == 45
+    assert {target for target in targets if target.sport_code == "basketball"} == {
+        UpcomingTarget("18", "basketball", "2316", "wkbl", True),
+        UpcomingTarget("18", "basketball", "2148", "kbl", True),
+        UpcomingTarget("18", "basketball", "2274", "nba", True),
+    }
+    assert len(targets) == 48
     assert targets[0] == UpcomingTarget(
         sport_id="1",
         sport_code="football",
@@ -36,13 +41,14 @@ def test_load_upcoming_targets_reads_default_config() -> None:
         league_label="uefa-champions-league",
         auto_watch_enabled=True,
     )
-    assert targets[-1] == UpcomingTarget(
+    apbc_target = UpcomingTarget(
         sport_id="16",
         sport_code="baseball",
         league_id="41719",
         league_label="apbc",
         auto_watch_enabled=False,
     )
+    assert apbc_target in targets
 
 
 def test_load_upcoming_targets_normalizes_whitespace(tmp_path: Path) -> None:
