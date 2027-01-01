@@ -25,8 +25,14 @@ def _sport_config(tmp_path: Path) -> Path:
 def test_load_timeline_fields_config_reads_default_config() -> None:
     result = load_timeline_fields_config()
 
-    assert set(result.paths_by_sport_code) == {"football", "baseball"}
+    assert set(result.paths_by_sport_code) == {"football", "baseball", "basketball"}
     assert all(result.paths_by_sport_code.values())
+    assert result.paths_by_sport_code["basketball"] == (
+        "$.time_status",
+        "$.ss",
+        "$.timer.q",
+        "$.scores",
+    )
 
 
 def test_load_timeline_fields_config_normalizes_whitespace(tmp_path: Path) -> None:
