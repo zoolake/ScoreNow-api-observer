@@ -15,3 +15,9 @@ sports:
     - $.ss
     - $.scores
     - $.extra
+
+  basketball:
+    - $.time_status
+    - $.ss
+    - $.timer.q
+    - $.scores
